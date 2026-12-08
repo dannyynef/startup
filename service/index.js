@@ -7,6 +7,7 @@ const bcrypt = require('bcryptjs');
 const DB = require('./database');
 const { createServer } = require('node:http');
 const { attachWebSocketServer } = require('./webSocketServer');
+const { attachRoomMessages } = require('./roomMessages');
 
 app.use(express.json());
 app.use(cookieParser());
@@ -165,9 +166,10 @@ app.get(/.*/, (req, res, next) => {
 });
 
 const port = process.argv.length > 2 ? process.argv[2] : 4000;
-DB.connect().then(() => {
+Promise.all([DB.connect(), import('./gameRooms.mjs')]).then(([, { GameRooms }]) => {
   const server = createServer(app);
-  attachWebSocketServer(server, { getUserByToken: DB.getUserByToken });
+  const wss = attachWebSocketServer(server, { getUserByToken: DB.getUserByToken });
+  attachRoomMessages(wss, new GameRooms());
   server.listen(port, function () {
     console.log(`Listening on port ${server.address().port}`);
   });

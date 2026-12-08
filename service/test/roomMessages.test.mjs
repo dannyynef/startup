@@ -1,0 +1,182 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import WebSocket from 'ws';
+import { GameRooms } from '../gameRooms.mjs';
+import { attachWebSocketServer } from '../webSocketServer.js';
+import { attachRoomMessages } from '../roomMessages.js';
+
+async function setup(t) {
+  const server = createServer((req, res) => res.end('OK'));
+  const wss = attachWebSocketServer(server, { getUserByToken: async token => ({
+    _id: token, email: `${token}@example.com`, displayName: `Player ${token}`,
+    password: 'private-hash', token,
+  }) });
+  const rooms = new GameRooms();
+  attachRoomMessages(wss, rooms);
+  const clients = [];
+  t.after(async () => {
+    for (const client of clients) client.terminate();
+    for (const socket of wss.clients) socket.terminate();
+    await new Promise(resolve => server.close(resolve));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const host = `127.0.0.1:${server.address().port}`;
+
+  async function connect(id) {
+    const socket = new WebSocket(`ws://${host}/ws`, {
+      headers: { Cookie: `token=${id}`, Origin: `http://${host}` },
+    });
+    clients.push(socket);
+    socket.on('error', () => {});
+    const messages = [];
+    const waiters = [];
+    socket.on('message', data => {
+      const message = JSON.parse(data.toString());
+      if (waiters.length) waiters.shift()(message);
+      else messages.push(message);
+    });
+    await once(socket, 'open');
+    return {
+      socket,
+      send: message => socket.send(JSON.stringify(message)),
+      next: () => messages.length ? Promise.resolve(messages.shift()) : new Promise(resolve => waiters.push(resolve)),
+    };
+  }
+  return { connect, rooms, wss };
+}
+
+async function create(host) {
+  host.send({ type: 'create_room' });
+  const state = await host.next();
+  assert.equal(state.type, 'room_state');
+  return state;
+}
+
+async function expectError(client, message, code) {
+  client.send(message);
+  const response = await client.next();
+  assert.equal(response.type, 'error');
+  assert.equal(response.code, code);
+  assert.equal(typeof response.message, 'string');
+}
+
+test('create and join notify both players with their colors and consistent room state', { timeout: 5000 }, async t => {
+  const { connect } = await setup(t);
+  const host = await connect('host');
+  const guest = await connect('guest');
+  const waiting = await create(host);
+  assert.equal(waiting.color, 'red');
+  assert.equal(waiting.room.status, 'waiting');
+  assert.equal(waiting.room.players.yellow, null);
+  guest.send({ type: 'join_room', code: waiting.room.code.toLowerCase() });
+  const [hostState, guestState] = await Promise.all([host.next(), guest.next()]);
+  assert.equal(hostState.color, 'red');
+  assert.equal(guestState.color, 'yellow');
+  assert.deepEqual(hostState.room, guestState.room);
+  assert.equal(hostState.room.status, 'playing');
+  assert.equal(hostState.room.currentPlayer, 'red');
+  assert.equal(hostState.room.players.yellow.displayName, 'Player guest');
+  assert.equal(hostState.room.board.length, 6);
+  assert.ok(hostState.room.board.every(row => row.length === 7 && row.every(cell => cell === null)));
+  assert.equal(hostState.room.result, null);
+  const serialized = JSON.stringify(hostState);
+  assert.ok(!serialized.includes('@example.com'));
+  assert.ok(!serialized.includes('private-hash'));
+  assert.ok(!serialized.includes('"token"'));
+});
+
+test('client-supplied identity and color cannot impersonate another player', { timeout: 5000 }, async t => {
+  const { connect } = await setup(t);
+  const host = await connect('host');
+  host.send({ type: 'create_room', player: { id: 'victim', displayName: 'Fake' }, color: 'yellow' });
+  const state = await host.next();
+  assert.equal(state.room.players.red.id, 'host');
+  assert.equal(state.room.players.red.displayName, 'Player host');
+  assert.equal(state.color, 'red');
+});
+
+test('room errors do not disconnect clients or alter an existing match', { timeout: 5000 }, async t => {
+  const { connect, rooms } = await setup(t);
+  const host = await connect('host');
+  const guest = await connect('guest');
+  const third = await connect('third');
+  await expectError(guest, { type: 'join_room', code: '!!!!!!' }, 'INVALID_ROOM_CODE');
+  await expectError(guest, { type: 'join_room' }, 'INVALID_ROOM_CODE');
+  await expectError(guest, { type: 'join_room', code: 'ABC123' }, 'ROOM_NOT_FOUND');
+  const state = await create(host);
+  await expectError(host, { type: 'join_room', code: state.room.code }, 'PLAYER_ALREADY_IN_ROOM');
+  await expectError(host, { type: 'create_room' }, 'PLAYER_ALREADY_IN_ROOM');
+  guest.send({ type: 'join_room', code: state.room.code });
+  await Promise.all([host.next(), guest.next()]);
+  const before = rooms.getRoom(state.room.code);
+  await expectError(third, { type: 'join_room', code: state.room.code }, 'ROOM_FULL');
+  await expectError(guest, { type: 'join_room', code: state.room.code }, 'PLAYER_ALREADY_IN_ROOM');
+  assert.deepEqual(rooms.getRoom(state.room.code), before);
+  assert.equal(third.socket.readyState, WebSocket.OPEN);
+});
+
+test('malformed, binary, and unknown messages get errors and permit a valid retry', { timeout: 5000 }, async t => {
+  const { connect } = await setup(t);
+  const host = await connect('host');
+  for (const raw of ['not json', 'null', '[]', '"create_room"', '{}', '{"type":123}']) {
+    host.socket.send(raw);
+    assert.equal((await host.next()).code, 'INVALID_MESSAGE');
+  }
+  host.socket.send(Buffer.from('{"type":"create_room"}'));
+  assert.equal((await host.next()).code, 'INVALID_MESSAGE');
+  await expectError(host, { type: 'move', column: 0 }, 'UNKNOWN_MESSAGE_TYPE');
+  await create(host);
+});
+
+test('closing an unrelated tab does not remove an existing room membership', { timeout: 5000 }, async t => {
+  const { connect, rooms, wss } = await setup(t);
+  const host = await connect('host');
+  const waiting = await create(host);
+  const duplicateConnected = once(wss, 'connection');
+  const duplicate = await connect('host');
+  const [serverSocket] = await duplicateConnected;
+  await expectError(duplicate, { type: 'create_room' }, 'PLAYER_ALREADY_IN_ROOM');
+  const closed = once(serverSocket, 'close');
+  duplicate.socket.close();
+  await closed;
+  assert.equal(rooms.getRoom(waiting.room.code).players.red.id, 'host');
+  const guest = await connect('guest');
+  guest.send({ type: 'join_room', code: waiting.room.code });
+  assert.equal((await host.next()).room.status, 'playing');
+  assert.equal((await guest.next()).color, 'yellow');
+});
+
+test('disconnect notifies the opponent and empty rooms are removed', { timeout: 5000 }, async t => {
+  const { connect, rooms, wss } = await setup(t);
+  const hostConnected = once(wss, 'connection');
+  const host = await connect('host');
+  const [hostServerSocket] = await hostConnected;
+  const state = await create(host);
+  const guestConnected = once(wss, 'connection');
+  const guest = await connect('guest');
+  const [guestServerSocket] = await guestConnected;
+  guest.send({ type: 'join_room', code: state.room.code });
+  await Promise.all([host.next(), guest.next()]);
+  const hostClosed = once(hostServerSocket, 'close');
+  host.socket.close();
+  await hostClosed;
+  const disconnected = await guest.next();
+  assert.equal(disconnected.room.status, 'disconnected');
+  assert.equal(disconnected.room.players.red, null);
+  const outsider = await connect('outsider');
+  await expectError(outsider, { type: 'join_room', code: state.room.code }, 'ROOM_CLOSED');
+  const guestClosed = once(guestServerSocket, 'close');
+  guest.socket.close();
+  await guestClosed;
+  assert.equal(rooms.getRoom(state.room.code), null);
+});
+
+test('unexpected failures return a generic error without leaking server details', { timeout: 5000 }, async t => {
+  const { connect, rooms } = await setup(t);
+  rooms.createRoom = () => { throw new Error('Sensitive internal details'); };
+  const host = await connect('host');
+  await expectError(host, { type: 'create_room' }, 'INTERNAL_ERROR');
+});

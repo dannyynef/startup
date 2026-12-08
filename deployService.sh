@@ -23,9 +23,14 @@ rm -rf build
 mkdir build
 npm install # make sure vite is installed so that we can bundle
 npm run build # build the React front end
-cp -rf dist build/public # move the React front end to the target distribution
-cp service/*.js build # move the back end service to the target distribution
-cp service/*.json build
+# Preserve service/shared paths so backend imports work after deployment.
+mkdir -p build/service
+cp -rf dist build/service/public
+cp service/*.js service/*.mjs service/*.json build/service
+cp -r shared build/shared
+# Install backend dependencies at the package root, where PM2 starts index.js.
+cp service/package*.json build
+printf "require('./service/index.js');\n" > build/index.js
 
 # Step 2
 printf "\n----> Clearing out previous distribution on the target\n"
