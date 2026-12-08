@@ -127,7 +127,7 @@ test('malformed, binary, and unknown messages get errors and permit a valid retr
   }
   host.socket.send(Buffer.from('{"type":"create_room"}'));
   assert.equal((await host.next()).code, 'INVALID_MESSAGE');
-  await expectError(host, { type: 'move', column: 0 }, 'UNKNOWN_MESSAGE_TYPE');
+  await expectError(host, { type: 'unknown_command' }, 'UNKNOWN_MESSAGE_TYPE');
   await create(host);
 });
 
@@ -179,4 +179,105 @@ test('unexpected failures return a generic error without leaking server details'
   rooms.createRoom = () => { throw new Error('Sensitive internal details'); };
   const host = await connect('host');
   await expectError(host, { type: 'create_room' }, 'INTERNAL_ERROR');
+});
+
+async function startMatch(connect, hostId = 'host', guestId = 'guest') {
+  const host = await connect(hostId);
+  const guest = await connect(guestId);
+  const waiting = await create(host);
+  guest.send({ type: 'join_room', code: waiting.room.code });
+  await Promise.all([host.next(), guest.next()]);
+  return { host, guest, code: waiting.room.code };
+}
+
+async function broadcastMove(sender, host, guest, column, extra = {}) {
+  sender.send({ type: 'move', column, ...extra });
+  const [hostState, guestState] = await Promise.all([host.next(), guest.next()]);
+  assert.equal(hostState.type, 'room_state');
+  assert.equal(guestState.type, 'room_state');
+  assert.equal(hostState.color, 'red');
+  assert.equal(guestState.color, 'yellow');
+  assert.deepEqual(hostState.room, guestState.room);
+  return hostState.room;
+}
+
+test('valid moves broadcast authoritative boards and ignore forged state and identity', { timeout: 5000 }, async t => {
+  const { connect } = await setup(t);
+  const { host, guest } = await startMatch(connect);
+  const first = await broadcastMove(host, host, guest, 2, {
+    player: { id: 'guest' }, color: 'yellow', board: [['yellow']], result: 'yellow',
+  });
+  assert.equal(first.board[5][2], 'red');
+  assert.equal(first.currentPlayer, 'yellow');
+  assert.equal(first.result, null);
+  const second = await broadcastMove(guest, host, guest, 2);
+  assert.equal(second.board[4][2], 'yellow');
+  assert.equal(second.currentPlayer, 'red');
+});
+
+test('socket moves reject outsiders, wrong turns, invalid columns, and full columns', { timeout: 5000 }, async t => {
+  const { connect, rooms } = await setup(t);
+  const outsider = await connect('outsider');
+  const { host, guest, code } = await startMatch(connect);
+  await expectError(outsider, { type: 'move', code, column: 0 }, 'NOT_IN_ROOM');
+  await expectError(guest, { type: 'move', column: 0 }, 'NOT_YOUR_TURN');
+  const initial = rooms.getRoom(code);
+  for (const column of [undefined, null, '0', -1, 7, 1.5]) {
+    await expectError(host, { type: 'move', column }, 'INVALID_COLUMN');
+    assert.deepEqual(rooms.getRoom(code), initial);
+  }
+  for (let i = 0; i < 6; i++) await broadcastMove(i % 2 ? guest : host, host, guest, 0);
+  const before = rooms.getRoom(code);
+  await expectError(host, { type: 'move', column: 0 }, 'COLUMN_FULL');
+  assert.deepEqual(rooms.getRoom(code), before);
+  assert.equal((await broadcastMove(host, host, guest, 1)).board[5][1], 'red');
+});
+
+test('another connection for the same account cannot make moves for its active tab', { timeout: 5000 }, async t => {
+  const { connect, rooms } = await setup(t);
+  const { host, guest, code } = await startMatch(connect);
+  const duplicate = await connect('host');
+  const before = rooms.getRoom(code);
+  await expectError(duplicate, { type: 'move', column: 0 }, 'NOT_IN_ROOM');
+  assert.deepEqual(rooms.getRoom(code), before);
+  await broadcastMove(host, host, guest, 0);
+});
+
+for (const [outcome, columns] of [
+  ['red', [0, 6, 1, 6, 2, 5, 3]],
+  ['draw', [2,0,0,0,0,0,0,1,1,1,1,1,1,2,2,2,2,2,3,3,3,3,3,3,6,4,4,4,4,4,4,5,5,5,5,5,5,6,6,6,6,6]],
+]) {
+  test(`broadcasts a completed ${outcome} result and rejects subsequent moves`, { timeout: 5000 }, async t => {
+    const { connect, rooms } = await setup(t);
+    const { host, guest, code } = await startMatch(connect);
+    let final;
+    for (const [index, column] of columns.entries()) {
+      final = await broadcastMove(index % 2 ? guest : host, host, guest, column);
+      assert.equal(final.status, index === columns.length - 1 ? 'finished' : 'playing');
+    }
+    assert.equal(final.result, outcome);
+    assert.equal(final.currentPlayer, null);
+    await expectError(host, { type: 'move', column: 4 }, 'MATCH_NOT_PLAYING');
+    await expectError(guest, { type: 'move', column: 4 }, 'MATCH_NOT_PLAYING');
+    assert.deepEqual(rooms.getRoom(code), final);
+  });
+}
+
+test('a supplied room code cannot direct a move into another match', { timeout: 5000 }, async t => {
+  const { connect, rooms } = await setup(t);
+  const first = await startMatch(connect, 'firstHost', 'firstGuest');
+  const second = await startMatch(connect, 'secondHost', 'secondGuest');
+  const before = rooms.getRoom(second.code);
+  const state = await broadcastMove(first.host, first.host, first.guest, 0, { code: second.code });
+  assert.equal(state.code, first.code);
+  assert.equal(state.board[5][0], 'red');
+  assert.deepEqual(rooms.getRoom(second.code), before);
+});
+
+test('waiting room rejects moves until a real second player joins', { timeout: 5000 }, async t => {
+  const { connect, rooms } = await setup(t);
+  const host = await connect('host');
+  const waiting = await create(host);
+  await expectError(host, { type: 'move', column: 0 }, 'MATCH_NOT_PLAYING');
+  assert.deepEqual(rooms.getRoom(waiting.room.code), waiting.room);
 });

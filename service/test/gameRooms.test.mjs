@@ -117,3 +117,92 @@ test('invalid identities do not create rooms or claim a player slot', () => {
   }
   assert.equal(rooms.getRoom(room.code).players.yellow, null);
 });
+
+function playingRoom() {
+  const rooms = new GameRooms();
+  const room = rooms.createRoom(red);
+  rooms.joinRoom(room.code, yellow);
+  return { rooms, code: room.code };
+}
+
+function playSequence(rooms, columns) {
+  return columns.reduce((state, column, index) =>
+    rooms.makeMove(index % 2 === 0 ? red.id : yellow.id, column), null);
+}
+
+test('moves stack, alternate turns, and cannot be altered through returned snapshots', () => {
+  const { rooms, code } = playingRoom();
+  const first = rooms.makeMove(red.id, 2);
+  assert.equal(first.board[5][2], 'red');
+  assert.equal(first.currentPlayer, 'yellow');
+  const second = rooms.makeMove(yellow.id, 2);
+  assert.equal(second.board[4][2], 'yellow');
+  assert.equal(second.board[5][2], 'red');
+  assert.equal(second.currentPlayer, 'red');
+  second.board[0][0] = 'yellow';
+  assert.equal(rooms.getRoom(code).board[0][0], null);
+  assert.equal(first.board[4][2], null);
+});
+
+test('outsiders, waiting players, and wrong-turn moves cannot change game state', () => {
+  const rooms = new GameRooms();
+  const room = rooms.createRoom(red);
+  assert.throws(() => rooms.makeMove(third.id, 0), failsWith('NOT_IN_ROOM'));
+  assert.throws(() => rooms.makeMove(red.id, 0), failsWith('MATCH_NOT_PLAYING'));
+  assert.equal(rooms.getRoom(room.code).status, 'waiting');
+  rooms.joinRoom(room.code, yellow);
+  const before = rooms.getRoom(room.code);
+  assert.throws(() => rooms.makeMove(yellow.id, 0), failsWith('NOT_YOUR_TURN'));
+  assert.deepEqual(rooms.getRoom(room.code), before);
+});
+
+test('invalid columns and full columns do not consume a turn', () => {
+  const { rooms, code } = playingRoom();
+  const before = rooms.getRoom(code);
+  for (const column of [-1, 7, 1.5, '0', null, undefined, NaN]) {
+    assert.throws(() => rooms.makeMove(red.id, column), failsWith('INVALID_COLUMN'));
+    assert.deepEqual(rooms.getRoom(code), before);
+  }
+  playSequence(rooms, [0, 0, 0, 0, 0, 0]);
+  const fullColumn = rooms.getRoom(code);
+  assert.throws(() => rooms.makeMove(red.id, 0), failsWith('COLUMN_FULL'));
+  assert.deepEqual(rooms.getRoom(code), fullColumn);
+  assert.equal(rooms.makeMove(red.id, 1).board[5][1], 'red');
+});
+
+for (const [name, columns, winner] of [
+  ['red horizontal', [0, 6, 1, 6, 2, 5, 3], 'red'],
+  ['yellow horizontal', [6, 0, 6, 1, 5, 2, 5, 3], 'yellow'],
+  ['vertical', [0, 1, 0, 1, 0, 1, 0], 'red'],
+  ['diagonal', [0, 1, 1, 2, 2, 3, 2, 3, 3, 6, 3], 'red'],
+]) {
+  test(`${name} win finishes the match and rejects later moves`, () => {
+    const { rooms, code } = playingRoom();
+    const final = playSequence(rooms, columns);
+    assert.equal(final.result, winner);
+    assert.equal(final.status, 'finished');
+    assert.equal(final.currentPlayer, null);
+    for (const player of [red, yellow]) {
+      assert.throws(() => rooms.makeMove(player.id, 4), failsWith('MATCH_NOT_PLAYING'));
+    }
+    assert.deepEqual(rooms.getRoom(code), final);
+  });
+}
+
+test('a legal full-board draw finishes the match', () => {
+  const { rooms } = playingRoom();
+  const columns = [2,0,0,0,0,0,0,1,1,1,1,1,1,2,2,2,2,2,3,3,3,3,3,3,6,4,4,4,4,4,4,5,5,5,5,5,5,6,6,6,6,6];
+  const final = playSequence(rooms, columns);
+  assert.equal(final.result, 'draw');
+  assert.equal(final.status, 'finished');
+  assert.equal(final.currentPlayer, null);
+  assert.ok(final.board.every(row => row.every(cell => cell !== null)));
+});
+
+test('a disconnected match cannot accept more moves', () => {
+  const { rooms, code } = playingRoom();
+  rooms.leaveRoom(yellow.id);
+  const before = rooms.getRoom(code);
+  assert.throws(() => rooms.makeMove(red.id, 0), failsWith('MATCH_NOT_PLAYING'));
+  assert.deepEqual(rooms.getRoom(code), before);
+});

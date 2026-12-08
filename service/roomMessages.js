@@ -3,6 +3,7 @@ const { WebSocket } = require('ws');
 const roomErrorCodes = new Set([
   'INVALID_ROOM_CODE', 'INVALID_PLAYER', 'ROOM_CODE_UNAVAILABLE',
   'ROOM_NOT_FOUND', 'ROOM_FULL', 'ROOM_CLOSED', 'PLAYER_ALREADY_IN_ROOM',
+  'NOT_IN_ROOM', 'MATCH_NOT_PLAYING', 'NOT_YOUR_TURN', 'INVALID_COLUMN', 'COLUMN_FULL',
 ]);
 
 function attachRoomMessages(wss, rooms) {
@@ -38,17 +39,27 @@ function attachRoomMessages(wss, rooms) {
         return;
       }
 
-      if (!['create_room', 'join_room'].includes(message.type)) {
+      if (!['create_room', 'join_room', 'move'].includes(message.type)) {
         send(socket, { type: 'error', code: 'UNKNOWN_MESSAGE_TYPE', message: 'That message type is not supported.' });
         return;
       }
 
       try {
         // Ignore any identity or color in the message; trust only authentication.
-        const room = message.type === 'create_room'
-          ? rooms.createRoom(player)
-          : rooms.joinRoom(message.code, player);
-        members.set(player.id, socket);
+        let room;
+        if (message.type === 'move') {
+          if (members.get(player.id) !== socket) {
+            send(socket, { type: 'error', code: 'NOT_IN_ROOM', message: 'Create or join a room on this connection before making a move.' });
+            return;
+          }
+          // The server chooses the room and color and computes the entire board.
+          room = rooms.makeMove(player.id, message.column);
+        } else {
+          room = message.type === 'create_room'
+            ? rooms.createRoom(player)
+            : rooms.joinRoom(message.code, player);
+          members.set(player.id, socket);
+        }
         notifyRoom(room);
       } catch (error) {
         const knownError = roomErrorCodes.has(error.code);

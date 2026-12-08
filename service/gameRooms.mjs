@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import { createBoard } from '../shared/gameRules.mjs';
+import { createBoard, placePiece, hasWon, isDraw } from '../shared/gameRules.mjs';
 
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 
@@ -76,6 +76,34 @@ export class GameRooms {
     room.players.yellow = guest;
     room.status = 'playing';
     this.#playerRooms.set(guest.id, normalizedCode);
+    return structuredClone(room);
+  }
+
+  makeMove(playerId, column) {
+    const code = this.#playerRooms.get(playerId);
+    if (!code) throw roomError('NOT_IN_ROOM', 'Create or join a room before making a move.');
+    const room = this.#rooms.get(code);
+    if (room.status !== 'playing') throw roomError('MATCH_NOT_PLAYING', 'This match is not accepting moves.');
+    const color = room.players.red?.id === playerId ? 'red' : 'yellow';
+    if (color !== room.currentPlayer) throw roomError('NOT_YOUR_TURN', 'Wait for your turn.');
+    if (!Number.isInteger(column) || column < 0 || column >= room.board[0].length) {
+      throw roomError('INVALID_COLUMN', 'Choose a column from 0 through 6.');
+    }
+    const move = placePiece(room.board, column, color);
+    if (!move) throw roomError('COLUMN_FULL', 'That column is full. Choose another column.');
+
+    room.board = move.board;
+    if (hasWon(room.board, move.row, column, color)) {
+      room.result = color;
+    } else if (isDraw(room.board)) {
+      room.result = 'draw';
+    }
+    if (room.result) {
+      room.status = 'finished';
+      room.currentPlayer = null;
+    } else {
+      room.currentPlayer = color === 'red' ? 'yellow' : 'red';
+    }
     return structuredClone(room);
   }
 
