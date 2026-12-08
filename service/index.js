@@ -5,6 +5,8 @@ const cookieParser = require('cookie-parser');
 const uuid = require('uuid');
 const bcrypt = require('bcryptjs');
 const DB = require('./database');
+const { createServer } = require('node:http');
+const { attachWebSocketServer } = require('./webSocketServer');
 
 app.use(express.json());
 app.use(cookieParser());
@@ -164,7 +166,9 @@ app.get(/.*/, (req, res, next) => {
 
 const port = process.argv.length > 2 ? process.argv[2] : 4000;
 DB.connect().then(() => {
-  const server = app.listen(port, function () {
+  const server = createServer(app);
+  attachWebSocketServer(server, { getUserByToken: DB.getUserByToken });
+  server.listen(port, function () {
     console.log(`Listening on port ${server.address().port}`);
   });
 }).catch(() => {
