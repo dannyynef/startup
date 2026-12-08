@@ -1,11 +1,10 @@
 import React from 'react';
+import { createBoard, placePiece, hasWon, isDraw } from '../../shared/gameRules.mjs';
 import { recordResult } from './statistics';
 import './play.css';
 
 export function Play({ user }) {
-  const [board, setBoard] = React.useState(() =>
-    Array.from({ length: 6 }, () => Array(7).fill(null))
-  );
+  const [board, setBoard] = React.useState(createBoard);
   const [currentPlayer, setCurrentPlayer] = React.useState('red');
   const [result, setResult] = React.useState(null);
   const [saveError, setSaveError] = React.useState('');
@@ -68,26 +67,20 @@ export function Play({ user }) {
   function resetGame() {
     resultRecorded.current = false;
     setSaveError('');
-    setBoard(Array.from({ length: 6 }, () => Array(7).fill(null)));
+    setBoard(createBoard());
     setCurrentPlayer('red');
     setResult(null);
   }
 
   const dropPiece = React.useCallback((column) => {
     if (result || !canPlay) return;
-    // Search from the bottom so pieces stack upward.
-    let row = board.length - 1;
-    while (row >= 0 && board[row][column] !== null) {
-      row--;
-    }
-    if (row < 0) return;
-
-    const nextBoard = board.map((cells) => [...cells]);
-    nextBoard[row][column] = currentPlayer;
+    const move = placePiece(board, column, currentPlayer);
+    if (!move) return;
+    const { board: nextBoard, row } = move;
     setBoard(nextBoard);
     if (hasWon(nextBoard, row, column, currentPlayer)) {
       setResult(currentPlayer);
-    } else if (nextBoard[0].every((piece) => piece !== null)) {
+    } else if (isDraw(nextBoard)) {
       setResult('draw');
     } else {
       setCurrentPlayer(currentPlayer === 'red' ? 'yellow' : 'red');
@@ -225,25 +218,4 @@ export function Play({ user }) {
         </>}
 	</main>
   );
-}
-
-// Count matching pieces on both sides of the last move in each direction.
-function hasWon(board, row, column, player) {
-  return [[0, 1], [1, 0], [1, 1], [1, -1]].some(([rowStep, columnStep]) => {
-    let count = 1;
-    for (const direction of [-1, 1]) {
-      let nextRow = row + rowStep * direction;
-      let nextColumn = column + columnStep * direction;
-      while (
-        nextRow >= 0 && nextRow < board.length &&
-        nextColumn >= 0 && nextColumn < board[0].length &&
-        board[nextRow][nextColumn] === player
-      ) {
-        count++;
-        nextRow += rowStep * direction;
-        nextColumn += columnStep * direction;
-      }
-    }
-    return count >= 4;
-  });
 }
