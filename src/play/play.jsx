@@ -1,6 +1,7 @@
 import React from 'react';
 import { createBoard, placePiece, hasWon, isDraw } from '../../shared/gameRules.mjs';
 import { recordResult } from './statistics';
+import { createGameSocket } from './gameSocket.mjs';
 import './play.css';
 
 export function Play({ user }) {
@@ -15,15 +16,51 @@ export function Play({ user }) {
   const [joinCode, setJoinCode] = React.useState('');
   const [roomState, setRoomState] = React.useState('idle');
   const [roomError, setRoomError] = React.useState('');
-  const opponent = mode === 'robot' ? 'Robot' : 'Mock Friend';
-  const canPlay = mode === 'robot' ? robotStarted : roomState === 'ready';
+  const [connectionState, setConnectionState] = React.useState('closed');
+  const [connectionVersion, setConnectionVersion] = React.useState(0);
+  const [requestPending, setRequestPending] = React.useState(false);
+  const [friendOpponent, setFriendOpponent] = React.useState('');
+  const [playerColor, setPlayerColor] = React.useState(null);
+  const roomConnection = React.useRef(null);
+  const opponent = 'Robot';
+  // Friend gameplay is connected to the server in the next implementation step.
+  const canPlay = mode === 'robot' && robotStarted;
 
   React.useEffect(() => {
-    if (mode !== 'friend' || roomState !== 'waiting') return;
-    // Simulate a future WebSocket event announcing that an opponent joined.
-    const timer = setTimeout(() => setRoomState('ready'), 1500);
-    return () => clearTimeout(timer);
-  }, [mode, roomState, roomCode]);
+    if (mode !== 'friend') return;
+    let active = true;
+    const connection = createGameSocket({
+      onStateChange: (state) => {
+        if (!active) return;
+        setConnectionState(state);
+        if (state === 'closed') {
+          setRequestPending(false);
+          setRoomState(previous => previous === 'idle' ? 'idle' : 'disconnected');
+        }
+      },
+      onRoomState: ({ room, color }) => {
+        if (!active) return;
+        setRoomCode(room.code);
+        setPlayerColor(color);
+        setFriendOpponent(room.players[color === 'red' ? 'yellow' : 'red']?.displayName || '');
+        setRoomState(room.status === 'playing' ? 'ready' : room.status);
+        setRequestPending(false);
+        setRoomError('');
+      },
+      onError: (error) => {
+        if (!active) return;
+        setRoomError(error.message);
+        setRequestPending(false);
+      },
+    });
+    roomConnection.current = connection;
+    connection.connect();
+    return () => {
+      active = false;
+      roomConnection.current = null;
+      connection.disconnect();
+    };
+  }, [mode, user.email, connectionVersion]);
 
   function changeMode(nextMode) {
     resetGame();
@@ -33,13 +70,24 @@ export function Play({ user }) {
     setJoinCode('');
     setRoomState('idle');
     setRoomError('');
+    setFriendOpponent('');
+    setPlayerColor(null);
+    setRequestPending(false);
+    setConnectionState('closed');
+    setConnectionVersion(version => version + 1);
   }
 
-  function enterRoom(code) {
-    resetGame();
-    setRoomCode(code);
-    setRoomState('waiting');
+  function requestRoom(type, code) {
+    if (requestPending) return;
     setRoomError('');
+    const connection = roomConnection.current;
+    if (connection?.state !== 'open') {
+      setRoomError('Wait for the multiplayer connection before trying again.');
+      return;
+    }
+    setRequestPending(true);
+    const sent = type === 'create' ? connection.createRoom() : connection.joinRoom(code);
+    if (!sent) setRequestPending(false);
   }
 
   function joinRoom(event) {
@@ -49,7 +97,7 @@ export function Play({ user }) {
       setRoomError('Enter a six-character room code using letters and numbers.');
       return;
     }
-    enterRoom(code);
+    requestRoom('join', code);
   }
 
   const resultRecorded = React.useRef(false);
@@ -88,7 +136,7 @@ export function Play({ user }) {
   }, [board, currentPlayer, result, canPlay]);
 
   React.useEffect(() => {
-    if (!canPlay || currentPlayer !== 'yellow' || result !== null) return;
+    if (mode !== 'robot' || !canPlay || currentPlayer !== 'yellow' || result !== null) return;
 
     const availableColumns = board[0]
       .map((piece, column) => piece === null ? column : null)
@@ -98,7 +146,7 @@ export function Play({ user }) {
     const timer = setTimeout(() => {
       const column = availableColumns[Math.floor(Math.random() * availableColumns.length)];
       dropPiece(column);
-    }, mode === 'friend' ? 1000 : 500);
+    }, 500);
 
     // Cancel a pending move when resetting, leaving the page, or changing turns.
     return () => clearTimeout(timer);
@@ -114,7 +162,7 @@ export function Play({ user }) {
             <select id="gameMode" className="form-select mb-2" value={mode}
               onChange={(event) => changeMode(event.target.value)}>
               <option value="robot">Robot</option>
-              <option value="friend">Friend (local mock)</option>
+              <option value="friend">Friend (online)</option>
             </select>
             {mode === 'robot' && !robotStarted && (
               <button type="button" className="btn btn-primary" onClick={() => {
@@ -124,29 +172,41 @@ export function Play({ user }) {
             )}
             {mode === 'friend' && (
               <>
-                <p className="small">Local mock: room codes do not connect browsers yet. A simulated friend joins and makes moves automatically.</p>
+                <p className="small">Create a room and share its code, or join a friend's room.</p>
+                <p role="status">{connectionState === 'open' ? 'Connected to multiplayer.'
+                  : connectionState === 'connecting' ? 'Connecting to multiplayer...'
+                  : 'Disconnected from multiplayer.'}</p>
+                {connectionState === 'closed' && (
+                  <button type="button" className="btn btn-outline-primary btn-sm mb-2"
+                    onClick={() => changeMode('friend')}>Reconnect</button>
+                )}
                 {roomState === 'idle' ? (
                   <>
-                    <button type="button" className="btn btn-primary mb-2" onClick={() => {
-                      const code = Array.from({ length: 6 }, () => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[Math.floor(Math.random() * 36)]).join('');
-                      enterRoom(code);
-                    }}>Create Room</button>
+                    <button type="button" className="btn btn-primary mb-2"
+                      disabled={connectionState !== 'open' || requestPending}
+                      onClick={() => requestRoom('create')}>Create Room</button>
                     <form onSubmit={joinRoom}>
                       <label htmlFor="roomCode" className="form-label">Room code</label>
                       <div className="d-flex gap-2">
                         <input id="roomCode" className="form-control" value={joinCode} maxLength={6}
-                          onChange={(event) => setJoinCode(event.target.value.toUpperCase())} placeholder="ABC123" required />
-                        <button type="submit" className="btn btn-primary">Join Room</button>
+                          onChange={(event) => setJoinCode(event.target.value.toUpperCase())} placeholder="ABC123" required
+                          disabled={connectionState !== 'open' || requestPending} />
+                        <button type="submit" className="btn btn-primary"
+                          disabled={connectionState !== 'open' || requestPending}>Join Room</button>
                       </div>
                     </form>
                   </>
                 ) : (
                   <>
                     <p className="mb-1">Room: <strong>{roomCode}</strong></p>
-                    <p role="status">{roomState === 'waiting' ? 'Waiting for a simulated friend...' : 'Mock Friend joined. Match ready!'}</p>
+                    <p role="status">{roomState === 'waiting' ? 'Waiting for a friend to join...'
+                      : roomState === 'ready' ? `${friendOpponent} joined. Match ready!`
+                      : 'Your opponent or connection has disconnected. Leave this room to start again.'}</p>
+                    <p className="small">You are {playerColor === 'red' ? 'Red' : 'Yellow'}.</p>
                     <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => changeMode('friend')}>Leave Room</button>
                   </>
                 )}
+                {requestPending && <p role="status">Waiting for the room response...</p>}
                 {roomError && <p className="text-danger" role="alert">{roomError}</p>}
               </>
             )}
