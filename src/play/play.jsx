@@ -22,9 +22,17 @@ export function Play({ user }) {
   const [friendOpponent, setFriendOpponent] = React.useState('');
   const [playerColor, setPlayerColor] = React.useState(null);
   const roomConnection = React.useRef(null);
-  const opponent = 'Robot';
-  // Friend gameplay is connected to the server in the next implementation step.
-  const canPlay = mode === 'robot' && robotStarted;
+  const [friendMatchStarted, setFriendMatchStarted] = React.useState(false);
+  const [movePending, setMovePending] = React.useState(false);
+  const movePendingRef = React.useRef(false);
+  const opponent = mode === 'robot' ? 'Robot' : friendOpponent || 'Friend';
+  const yourColor = mode === 'robot' ? 'red' : playerColor;
+  const yourColorName = yourColor === 'red' ? 'Red' : 'Yellow';
+  const opponentColorName = yourColor === 'red' ? 'Yellow' : 'Red';
+  const showBoard = mode === 'robot' ? robotStarted : friendMatchStarted;
+  const canPlay = mode === 'robot' ? robotStarted
+    : friendMatchStarted && roomState === 'ready' && connectionState === 'open';
+  const isYourTurn = currentPlayer === yourColor;
 
   React.useEffect(() => {
     if (mode !== 'friend') return;
@@ -35,6 +43,8 @@ export function Play({ user }) {
         setConnectionState(state);
         if (state === 'closed') {
           setRequestPending(false);
+          movePendingRef.current = false;
+          setMovePending(false);
           setRoomState(previous => previous === 'idle' ? 'idle' : 'disconnected');
         }
       },
@@ -42,8 +52,14 @@ export function Play({ user }) {
         if (!active) return;
         setRoomCode(room.code);
         setPlayerColor(color);
-        setFriendOpponent(room.players[color === 'red' ? 'yellow' : 'red']?.displayName || '');
+        setFriendOpponent(previous => room.players[color === 'red' ? 'yellow' : 'red']?.displayName || previous);
         setRoomState(room.status === 'playing' ? 'ready' : room.status);
+        setBoard(room.board);
+        setCurrentPlayer(room.currentPlayer);
+        setResult(room.result);
+        if (room.status === 'playing' || room.status === 'finished') setFriendMatchStarted(true);
+        movePendingRef.current = false;
+        setMovePending(false);
         setRequestPending(false);
         setRoomError('');
       },
@@ -51,6 +67,8 @@ export function Play({ user }) {
         if (!active) return;
         setRoomError(error.message);
         setRequestPending(false);
+        movePendingRef.current = false;
+        setMovePending(false);
       },
     });
     roomConnection.current = connection;
@@ -72,6 +90,9 @@ export function Play({ user }) {
     setRoomError('');
     setFriendOpponent('');
     setPlayerColor(null);
+    setFriendMatchStarted(false);
+    movePendingRef.current = false;
+    setMovePending(false);
     setRequestPending(false);
     setConnectionState('closed');
     setConnectionVersion(version => version + 1);
@@ -103,14 +124,14 @@ export function Play({ user }) {
   const resultRecorded = React.useRef(false);
 
   React.useEffect(() => {
-    if (!result || resultRecorded.current) return;
+    if (mode !== 'robot' || !result || resultRecorded.current) return;
     // A ref prevents the same finished game being counted again on a rerender.
     resultRecorded.current = true;
     setSavingResult(true);
     recordResult(result === 'draw' ? 'draw' : result === 'red' ? 'win' : 'loss')
       .catch((error) => setSaveError(`Game result could not be saved: ${error.message}`))
       .finally(() => setSavingResult(false));
-  }, [result, user.email]);
+  }, [mode, result, user.email]);
 
   function resetGame() {
     resultRecorded.current = false;
@@ -122,6 +143,20 @@ export function Play({ user }) {
 
   const dropPiece = React.useCallback((column) => {
     if (result || !canPlay) return;
+    if (mode === 'friend') {
+      if (currentPlayer !== playerColor || movePendingRef.current) return;
+      const connection = roomConnection.current;
+      if (connection?.state !== 'open') return;
+      setRoomError('');
+      movePendingRef.current = true;
+      setMovePending(true);
+      if (!connection.makeMove(column)) {
+        movePendingRef.current = false;
+        setMovePending(false);
+      }
+      // Both browsers wait for the authoritative board returned by the server.
+      return;
+    }
     const move = placePiece(board, column, currentPlayer);
     if (!move) return;
     const { board: nextBoard, row } = move;
@@ -133,7 +168,7 @@ export function Play({ user }) {
     } else {
       setCurrentPlayer(currentPlayer === 'red' ? 'yellow' : 'red');
     }
-  }, [board, currentPlayer, result, canPlay]);
+  }, [board, currentPlayer, result, canPlay, mode, playerColor]);
 
   React.useEffect(() => {
     if (mode !== 'robot' || !canPlay || currentPlayer !== 'yellow' || result !== null) return;
@@ -156,7 +191,7 @@ export function Play({ user }) {
     <main className="container-sm text-center">
         <h1 className="h4 mb-1">Play Connect 4</h1>
 
-        {!canPlay && <section className="card w-100 shadow-sm mb-2" aria-label="Match setup">
+        {!showBoard && <section className="card w-100 shadow-sm mb-2" aria-label="Match setup">
           <div className="card-body py-2">
             <label htmlFor="gameMode" className="form-label">Opponent</label>
             <select id="gameMode" className="form-select mb-2" value={mode}
@@ -213,16 +248,23 @@ export function Play({ user }) {
           </div>
         </section>}
 
-        {canPlay && <>
+        {showBoard && <>
         <section className="card w-100 text-center shadow-sm">
             <div className="card-body py-2">
-                <p className="mb-1">{user.displayName || user.email} (Red) vs {opponent} (Yellow)</p>
+                <p className="mb-1">{user.displayName || user.email} ({yourColorName}) vs {opponent} ({opponentColorName})</p>
+                {mode === 'friend' && <p className="small mb-1">Room: <strong>{roomCode}</strong></p>}
                 <p className="mb-0" aria-live="polite">{result === 'draw'
                     ? 'Draw! The board is full.'
                     : result
-                      ? result === 'red' ? 'You win!' : `You lose! ${opponent} wins.`
-                      : !canPlay ? 'Create or join a friend room to play.'
-                      : currentPlayer === 'red' ? 'Your turn (Red)' : `${opponent} is thinking...`}</p>
+                      ? result === yourColor ? 'You win!' : `You lose! ${opponent} wins.`
+                      : !canPlay ? connectionState !== 'open'
+                        ? 'Disconnected from multiplayer. Leave the match to reconnect.'
+                        : 'Your opponent has disconnected. Leave the match to start again.'
+                      : movePending ? 'Sending your move...'
+                      : isYourTurn ? `Your turn (${yourColorName})`
+                      : mode === 'robot' ? `${opponent} is thinking...`
+                      : `${opponent}'s turn (${opponentColorName})`}</p>
+                {mode === 'friend' && roomError && <p className="text-danger mb-0" role="alert">{roomError}</p>}
                 {savingResult && <p role="status">Saving game result...</p>}
                 {saveError && <p className="text-danger mb-0" role="alert">{saveError}</p>}
             </div>
@@ -259,9 +301,9 @@ export function Play({ user }) {
                                     className="btn btn-outline-primary btn-sm w-100 px-0"
                                     aria-label={`Choose column ${column + 1}`}
                                     onClick={() => {
-                                      if (canPlay && currentPlayer === 'red') dropPiece(column);
+                                      if (canPlay && isYourTurn) dropPiece(column);
                                     }}
-                                    disabled={!canPlay || result !== null || piece !== null || currentPlayer !== 'red'}
+                                    disabled={!canPlay || result !== null || piece !== null || !isYourTurn || movePending}
                                 >
                                     &#8593;
                                 </button>
@@ -272,7 +314,7 @@ export function Play({ user }) {
             </table>
 		</section>
         <section className="text-center py-1">
-            <button type="button" className="btn btn-warning" disabled={!canPlay || savingResult} onClick={resetGame}>New Game</button>
+            {mode === 'robot' && <button type="button" className="btn btn-warning" disabled={!canPlay || savingResult} onClick={resetGame}>New Game</button>}
             <button type="button" className="btn btn-outline-secondary ms-2" disabled={savingResult} onClick={() => changeMode(mode)}>Leave Match</button>
 		</section>
         </>}
