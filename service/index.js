@@ -102,6 +102,16 @@ app.get('/api/stats', requireAuth, (req, res) => {
   res.send(req.user.stats);
 });
 
+// Public rankings include display names and online wins only.
+app.get('/api/leaderboard', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    res.send(await DB.getLeaderboard());
+  } catch {
+    res.status(503).send({ msg: 'Unable to load the online leaderboard.' });
+  }
+});
+
 app.post('/api/results', requireAuth, async (req, res) => {
   const result = req.body?.result;
   if (!['win', 'loss', 'draw'].includes(result)) {

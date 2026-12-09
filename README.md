@@ -158,9 +158,9 @@ Deployed to [startup.connect4.click](https://startup.connect4.click) on November
 
 For this deliverable I did the following. I checked the box `[x]` and added a description for things I completed.
 
-- [ ] I completed the prerequisites for this deliverable (Simon deployed, GitHub link, Git commits)
-- [ ] **Backend listens for WebSocket connection** - I did not complete this part of the deliverable.
-- [ ] **Frontend makes WebSocket connection** - I did not complete this part of the deliverable.
-- [ ] **Data sent over WebSocket connection** - I did not complete this part of the deliverable.
-- [ ] **WebSocket data displayed** - I did not complete this part of the deliverable.
-- [ ] **Application is fully functional** - I did not complete this part of the deliverable.
+- [x] I completed the prerequisites for this deliverable (Simon deployed, GitHub link, Git commits)
+- [x] **Backend listens for WebSocket connection** - Backend WebSocket connections managed in `service/webSocketServer.js` and room messages handled in `service/roomMessages.js`.
+- [x] **Frontend makes WebSocket connection** - Frontend WebSocket connections managed in `src/play/gameSocket.mjs` when a player selects Friend mode.
+- [x] **Data sent over WebSocket connection** - JSON messages for creating and joining rooms, making moves, updating game state, and requesting or responding to rematches.
+- [x] **WebSocket data displayed** - The Play view displays the synchronized board, player names, current turn, game results, disconnect notices, and rematch requests.
+- [x] **Application is fully functional** - Online matches, saved statistics, rematches, the online leaderboard, and robot difficulty options work locally. Production deployment and live-site verification are still pending.

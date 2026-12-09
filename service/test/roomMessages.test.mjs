@@ -436,3 +436,19 @@ test('disconnect cancels a pending request and another tab cannot accept it', { 
   await guestClosed;
   assert.equal(rooms.getRoom(code), null);
 });
+
+test('oversized messages close only the sender and release room membership', { timeout: 5000 }, async t => {
+  const { connect, rooms, wss } = await setup(t);
+  const { host, guest, code } = await startMatch(connect);
+  const hostSocket = [...wss.clients].find(socket => socket.player.id === 'host');
+  const closed = new Promise(resolve => hostSocket.once('close', resolve));
+  host.socket.send('x'.repeat(16 * 1024 + 1));
+  await closed;
+  const disconnected = await guest.next();
+  assert.equal(disconnected.room.status, 'disconnected');
+  assert.equal(disconnected.room.players.red, null);
+  assert.equal(rooms.getRoomForPlayer('host'), null);
+  assert.equal(wss.clients.size, 1);
+  assert.equal(guest.socket.readyState, WebSocket.OPEN);
+  assert.equal(rooms.getRoom(code).currentPlayer, null);
+});

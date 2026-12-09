@@ -2,6 +2,7 @@ import React from 'react';
 import { createBoard, placePiece, hasWon, isDraw } from '../../shared/gameRules.mjs';
 import { recordResult } from './statistics';
 import { createGameSocket } from './gameSocket.mjs';
+import { chooseRobotColumn } from './robot.mjs';
 import './play.css';
 
 export function Play({ user }) {
@@ -12,6 +13,7 @@ export function Play({ user }) {
   const [savingResult, setSavingResult] = React.useState(false);
   const [mode, setMode] = React.useState('robot');
   const [robotStarted, setRobotStarted] = React.useState(false);
+  const [robotDifficulty, setRobotDifficulty] = React.useState('hard');
   const [roomCode, setRoomCode] = React.useState('');
   const [joinCode, setJoinCode] = React.useState('');
   const [roomState, setRoomState] = React.useState('idle');
@@ -206,19 +208,14 @@ export function Play({ user }) {
   React.useEffect(() => {
     if (mode !== 'robot' || !canPlay || currentPlayer !== 'yellow' || result !== null) return;
 
-    const availableColumns = board[0]
-      .map((piece, column) => piece === null ? column : null)
-      .filter((column) => column !== null);
-    if (!availableColumns.length) return;
-
     const timer = setTimeout(() => {
-      const column = availableColumns[Math.floor(Math.random() * availableColumns.length)];
-      dropPiece(column);
+      const column = chooseRobotColumn(board, robotDifficulty);
+      if (column !== null) dropPiece(column);
     }, 500);
 
     // Cancel a pending move when resetting, leaving the page, or changing turns.
     return () => clearTimeout(timer);
-  }, [board, currentPlayer, result, dropPiece, canPlay, mode]);
+  }, [board, currentPlayer, result, dropPiece, canPlay, mode, robotDifficulty]);
 
   return (
     <main className="container-sm text-center">
@@ -233,10 +230,24 @@ export function Play({ user }) {
               <option value="friend">Friend (online)</option>
             </select>
             {mode === 'robot' && !robotStarted && (
-              <button type="button" className="btn btn-primary" onClick={() => {
-                resetGame();
-                setRobotStarted(true);
-              }}>Start Game</button>
+              <>
+                <label htmlFor="robotDifficulty" className="form-label">Difficulty</label>
+                <select id="robotDifficulty" className="form-select mb-2" value={robotDifficulty}
+                  onChange={(event) => setRobotDifficulty(event.target.value)} aria-describedby="robot-difficulty-help">
+                  <option value="easy">Easy</option>
+                  <option value="medium">Medium</option>
+                  <option value="hard">Hard</option>
+                </select>
+                <p id="robot-difficulty-help" className="small text-secondary">
+                  {robotDifficulty === 'easy' ? 'A relaxed game with random moves.'
+                    : robotDifficulty === 'medium' ? 'Looks for wins and blocks your immediate threats.'
+                    : 'Looks for wins, blocks threats, and anticipates double threats.'}
+                </p>
+                <button type="button" className="btn btn-primary" onClick={() => {
+                  resetGame();
+                  setRobotStarted(true);
+                }}>Start Game</button>
+              </>
             )}
             {mode === 'friend' && (
               <>
@@ -286,6 +297,7 @@ export function Play({ user }) {
             <div className="card-body py-2">
                 <p className="mb-1">{user.displayName || user.email} ({yourColorName}) vs {opponent} ({opponentColorName})</p>
                 {mode === 'friend' && <p className="small mb-1">Room: <strong>{roomCode}</strong></p>}
+                {mode === 'robot' && <p className="small mb-1">Difficulty: {robotDifficulty[0].toUpperCase() + robotDifficulty.slice(1)}</p>}
                 <p className="mb-0" aria-live="polite">{result === 'draw'
                     ? 'Draw! The board is full.'
                     : result

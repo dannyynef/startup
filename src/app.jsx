@@ -7,6 +7,7 @@ import { Login } from './login/login';
 import { Play } from './play/play';
 import { Profile } from './profile/profile';
 import { About } from './about/about';
+import { Leaderboard } from './leaderboard/leaderboard';
 
 export default function App() {
   const [user, setUser] = React.useState(null);
@@ -49,7 +50,7 @@ export default function App() {
         <header className="bg-dark border-bottom border-warning border-4">
           <nav className="navbar navbar-expand navbar-dark bg-dark site-navbar">
             <div className="container-fluid">
-              <ul className="navbar-nav flex-row gap-3">
+              <ul className="navbar-nav flex-row flex-wrap gap-2 gap-sm-3">
                 <li className="nav-item">
                   <NavLink className="nav-link" to="/" end>Home</NavLink>
                 </li>
@@ -63,6 +64,9 @@ export default function App() {
                     </li>
                   </>
                 )}
+                <li className="nav-item">
+                  <NavLink className="nav-link" to="/leaderboard">Leaderboard</NavLink>
+                </li>
                 <li className="nav-item">
                   <NavLink className="nav-link" to="/about">About</NavLink>
                 </li>
@@ -79,6 +83,7 @@ export default function App() {
           <Route path="/" element={<Login user={user} onLogin={setUser} onLogout={logout} />} />
           <Route path="/play" element={user ? <Play user={user} /> : <Navigate to="/" replace />} />
           <Route path="/profile" element={user ? <Profile user={user} onUserChange={setUser} /> : <Navigate to="/" replace />} />
+          <Route path="/leaderboard" element={<Leaderboard />} />
           <Route path="/about" element={<About />} />
           <Route path="*" element={<NotFound />} />
         </Routes>}

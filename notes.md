@@ -79,3 +79,63 @@ Interesting things I have learned about React
 - Direct HTTPS requests from the development automation environment were reset, while HTTPS checks from the production server passed. A manual browser check is still useful before submission.
 - `service/dbConfig.json` remains ignored and untracked. It is deployed with backend files and is not placed in the public frontend directory.
 - The final documentation commit and push await approval; submission to Canvas and MasteryLS remains to be done.
+
+## WebSocket implementation
+
+- HTTP upgrades to a persistent, full-duplex WebSocket connection at `/ws`. The browser uses `wss://` on HTTPS and `ws://` on the local development page.
+- Express's regular middleware does not authenticate an HTTP upgrade automatically. The upgrade handler parses the login cookie and looks up its token in MongoDB before accepting the connection. Same-host origin checks prevent another website from using a player's cookie to open a connection.
+- Vite must proxy both `/api` and `/ws` to port 4000, with `ws: true` for WebSocket upgrades. No extra AWS server or separate public port is needed.
+- `shared/gameRules.mjs` contains board creation, gravity-based placement, four-in-a-row detection, and draw detection. The backend is authoritative for multiplayer; the robot game uses these same rules locally.
+- Room membership belongs to the authenticated socket. A second tab cannot impersonate another player, make moves for the first tab, or remove its room membership when it closes.
+- The React view waits for server state before changing a multiplayer board. It disables out-of-turn and full-column moves and uses a ref to prevent rapid duplicate requests before a rerender.
+- A heartbeat sends ping frames every 30 seconds. Browsers answer pong frames automatically; a connection that misses the next check is terminated and its room is notified.
+
+## Multiplayer results and rematches
+
+- Finished matches capture both original player IDs and a unique match ID. The `multiplayerMatch` collection records that identity and the server-confirmed outcome.
+- A MongoDB transaction inserts the match record and updates both players' counters and streaks together. If either account is missing, all changes roll back. Repeating the same saved result is harmless, including concurrent retries or a backend restart.
+- The UI shows saving, saved, or failed status. A failed save can be retried. Robot results use their existing endpoint separately, so multiplayer does not get counted twice by the frontend.
+- A rematch is available only after saving the completed game and while both players remain connected. One player requests it and the other accepts or declines.
+- Acceptance keeps the room code and colors but creates a fresh match ID and clears the board, result, and rematch state. Moves and rematch responses include their match ID so an old request cannot affect the new game.
+- Leaving or navigating away closes the socket, cancels pending requests, and notifies the opponent. Empty rooms are deleted. Active games are in memory and do not resume after a refresh or backend restart; completed statistics persist.
+
+## Final verification and deployment preparation
+
+- The ten implementation stages were committed separately. Final verification and documentation are prepared as additional changes and remain uncommitted until approved.
+- `npm test` runs the local suite, including the actual React Play and Profile components in jsdom with two real local WebSocket clients. It checks the lobby, Red and Yellow wins, a full-board draw, save failure/retry, rematches, Profile statistics, cleanup, and robot play/reset.
+- Added explicit heartbeat and oversized-message checks, alongside the existing authentication, malformed-message, room, move, and stale-match tests. The 88 local tests passed.
+- `npm run test:integration` uses Atlas and temporary accounts to verify persistence, transactions, duplicate saves, rematch results, and a backend restart. Both tests passed and cleaned up their records. `npm run test:all` runs both suites from the repository root.
+- Added jsdom as a development dependency so React interaction checks are reproducible instead of depending on scratch scripts. Use Node 24.15+ in the Node 24 series (or supported Node 22.22.2+) for these tests.
+- The dependency audit found React Router advisories in the existing version. Updated React Router DOM and its dependency to patched version 7.18.7.
+- The deployment script now stops on errors before proceeding to later stages. A regression test simulates a failed build and verifies that no SSH or upload command runs and the previous local package remains intact. `npm run package:service` uses its `-n` option to prepare the local package without any SSH or deployment action.
+- The package preserves `service/` and `shared/`, keeps Atlas configuration outside the public frontend files, and uses a root launcher compatible with the current PM2 entry point. The ignored `build/` folder contains private configuration and must not be committed.
+- The production build and package inspection passed, including shared-module imports and keeping credentials out of public files. Both dependency audits report zero known vulnerabilities.
+- The WebSocket release has not been deployed or submitted. Final live checks need two browser sessions, the WSS upgrade, both Profiles, rematches, disconnects, robot mode, the About page, and desktop/narrow layouts. Confirm Simon WebSocket is live before submitting the Startup deliverable.
+
+## Online-only leaderboard
+
+- Added the public `/leaderboard` route, navigation link, and `/api/leaderboard` endpoint.
+- The normal profile win counter includes robot results, so it cannot accurately rank online play. The leaderboard instead aggregates the server-confirmed `multiplayerMatch` ledger, counting only red/yellow wins and excluding draws.
+- The query joins current display names, excludes deleted users, returns the top 20, and gives equal totals the same rank. Email addresses, password hashes, and session tokens are never returned.
+- Added loading, empty, failure/retry, refresh, and request-cancellation behavior. Navigation can wrap on narrow screens.
+- Added a React route/interaction test and an Atlas aggregation test with temporary collections. The local suite now has 89 tests; the Atlas suite has three tests. Existing user records and profile statistics are not rewritten for this feature.
+- The feature is uncommitted and has not been deployed.
+
+## Tactical robot opponent
+
+- Replaced random robot moves with a small tactical search in `src/play/robot.mjs`.
+- First take a winning move. Otherwise avoid giving Red an immediate winning reply, including moves that supply support below a diagonal or horizontal threat. Block immediate threats and favor central columns, using randomness only for equal choices.
+- `placePiece` returns copied boards, so simulations do not mutate the real board. The existing robot delay and timer cleanup remain in the Play component.
+- Added ten targeted tests for wins, blocks, unsafe moves, central preference, equal choices, forced losses, board immutability, and full boards. Online multiplayer behavior and leaderboard ranking are separate from this strategy.
+
+## Robot double-threat correction
+
+- Starting in the middle and continuing right can create three adjacent Red pieces with both ends open. Blocking one end after the third piece is too late.
+- The robot now looks at each possible Red reply before choosing among otherwise safe moves. It avoids replies that create two immediate winning openings unless Yellow can win first.
+- Added regressions for the middle-then-right sequence with both extreme random tie choices. This improves fork prevention while retaining immediate-win and immediate-block priorities.
+
+## Robot difficulty options
+
+- Added Easy, Medium, and Hard selection before starting a robot game, with a short explanation of each level and the selected level shown during play. Hard preserves the existing improved strategy and is the default. New Game keeps the selection.
+- Easy picks random legal moves. Medium takes wins, blocks immediate threats, avoids unsafe replies, and favors the center. Hard also prevents double threats.
+- Added strategy tests and React interaction coverage for selecting each level, retaining the setting on reset, blocking an immediate win, and the middle-then-right regression. All 107 local tests and the production build passed.

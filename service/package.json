@@ -4,8 +4,9 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test:integration": "node --test test/database.integration.test.js test/multiplayerResults.integration.test.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test:integration": "node --test test/database.integration.test.js test/multiplayerResults.integration.test.js test/leaderboard.integration.test.js",
+    "test": "node --test test/gameRooms.test.mjs test/roomMessages.test.mjs test/webSocketServer.test.js test/gameSocket.integration.test.mjs ../shared/gameRules.test.mjs ../src/play/gameSocket.test.mjs ../src/play/play.integration.test.mjs ../scripts/deployment.test.mjs ../src/leaderboard/leaderboard.test.mjs ../src/play/robot.test.mjs",
+    "start": "node index.js"
   },
   "keywords": [],
   "author": "",

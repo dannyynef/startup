@@ -1,5 +1,6 @@
 const { MongoClient, ObjectId } = require('mongodb');
 const config = require('./dbConfig.json');
+const { getOnlineLeaderboard } = require('./leaderboard');
 
 const userName = encodeURIComponent(config.userName);
 const password = encodeURIComponent(config.password);
@@ -102,8 +103,12 @@ async function recordMultiplayerResult({ matchId, players, result }) {
   }
 }
 
+function getLeaderboard() {
+  return getOnlineLeaderboard(matchCollection, userCollection.collectionName);
+}
+
 async function close() {
   await client.close();
 }
 
-module.exports = { connect, db, getUser, addUser, getUserByToken, setUserToken, removeUserToken, updateDisplayName, recordResult, recordMultiplayerResult, close };
+module.exports = { connect, db, getUser, addUser, getUserByToken, setUserToken, removeUserToken, updateDisplayName, recordResult, recordMultiplayerResult, getLeaderboard, close };

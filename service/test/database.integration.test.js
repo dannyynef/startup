@@ -84,6 +84,13 @@ test('accounts, sessions, profiles, and statistics survive a backend restart', {
     return match[1];
   }
 
+  const publicLeaderboard = await request('GET', '/api/leaderboard');
+  assert.equal(publicLeaderboard.status, 200);
+  assert.equal(publicLeaderboard.headers.get('cache-control'), 'no-store');
+  const rankings = await publicLeaderboard.json();
+  assert.ok(Array.isArray(rankings));
+  assert.ok(rankings.every(entry => Object.keys(entry).sort().join(',') === 'displayName,rank,wins'));
+
   const registration = await request('POST', '/api/auth', null, { email, password });
   assert.equal(registration.status, 200);
   const oldToken = readToken(registration);

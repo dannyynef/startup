@@ -20,11 +20,11 @@ async function setup(t, lookup = async token => token === 'valid-token' ? {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const host = `127.0.0.1:${server.address().port}`;
-  function connect({ path = '/ws', cookie = 'token=valid-token', origin = `http://${host}` } = {}) {
+  function connect({ path = '/ws', cookie = 'token=valid-token', origin = `http://${host}`, autoPong = true } = {}) {
     const headers = {};
     if (cookie !== null) headers.Cookie = cookie;
     if (origin !== null) headers.Origin = origin;
-    const client = new WebSocket(`ws://${host}${path}`, { headers, handshakeTimeout: 2000 });
+    const client = new WebSocket(`ws://${host}${path}`, { headers, autoPong, handshakeTimeout: 2000 });
     // Rejected or deliberately terminated clients must not emit unhandled errors.
     client.on('error', () => {});
     clients.push(client);
@@ -122,4 +122,35 @@ test('socket errors remove failed connections', { timeout: 5000 }, async t => {
   connection.emit('error', new Error('Simulated connection failure'));
   await closed;
   assert.equal(wss.clients.size, 0);
+});
+
+test('heartbeat removes a connection that no longer answers ping frames', { timeout: 5000 }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { connect, wss } = await setup(t);
+  const connected = once(wss, 'connection');
+  const client = connect({ autoPong: false });
+  await once(client, 'open');
+  const [connection] = await connected;
+  const ping = once(client, 'ping');
+  t.mock.timers.tick(30000);
+  await ping;
+  const closed = new Promise(resolve => connection.once('close', resolve));
+  t.mock.timers.tick(30000);
+  await closed;
+  assert.equal(wss.clients.size, 0);
+});
+
+test('heartbeat keeps a responsive connection alive across multiple checks', { timeout: 5000 }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { connect, wss } = await setup(t);
+  const connected = once(wss, 'connection');
+  await once(connect(), 'open');
+  const [connection] = await connected;
+  for (let i = 0; i < 2; i++) {
+    const pong = once(connection, 'pong');
+    t.mock.timers.tick(30000);
+    await pong;
+  }
+  assert.equal(wss.clients.size, 1);
+  assert.equal(connection.readyState, WebSocket.OPEN);
 });
