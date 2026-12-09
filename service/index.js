@@ -169,7 +169,7 @@ const port = process.argv.length > 2 ? process.argv[2] : 4000;
 Promise.all([DB.connect(), import('./gameRooms.mjs')]).then(([, { GameRooms }]) => {
   const server = createServer(app);
   const wss = attachWebSocketServer(server, { getUserByToken: DB.getUserByToken });
-  attachRoomMessages(wss, new GameRooms());
+  attachRoomMessages(wss, new GameRooms(), { saveResult: DB.recordMultiplayerResult });
   server.listen(port, function () {
     console.log(`Listening on port ${server.address().port}`);
   });

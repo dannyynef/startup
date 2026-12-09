@@ -7,14 +7,14 @@ import { GameRooms } from '../gameRooms.mjs';
 import { attachWebSocketServer } from '../webSocketServer.js';
 import { attachRoomMessages } from '../roomMessages.js';
 
-async function setup(t) {
+async function setup(t, saveResult) {
   const server = createServer((req, res) => res.end('OK'));
   const wss = attachWebSocketServer(server, { getUserByToken: async token => ({
     _id: token, email: `${token}@example.com`, displayName: `Player ${token}`,
     password: 'private-hash', token,
   }) });
   const rooms = new GameRooms();
-  attachRoomMessages(wss, rooms);
+  attachRoomMessages(wss, rooms, { saveResult });
   const clients = [];
   t.after(async () => {
     for (const client of clients) client.terminate();
@@ -280,4 +280,74 @@ test('waiting room rejects moves until a real second player joins', { timeout: 5
   const waiting = await create(host);
   await expectError(host, { type: 'move', column: 0 }, 'MATCH_NOT_PLAYING');
   assert.deepEqual(rooms.getRoom(waiting.room.code), waiting.room);
+});
+
+test('saves a finished match once and tells both players when saving completes', { timeout: 5000 }, async t => {
+  const calls = [];
+  let finishSave;
+  const { connect } = await setup(t, match => {
+    calls.push(match);
+    return new Promise(resolve => { finishSave = resolve; });
+  });
+  const { host, guest } = await startMatch(connect);
+  let final;
+  for (const [index, column] of [0,6,1,6,2,5,3].entries()) final = await broadcastMove(index % 2 ? guest : host, host, guest, column);
+  assert.equal(final.resultSaveStatus, 'saving');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], { matchId: final.matchId, players: { red: 'host', yellow: 'guest' }, result: 'red' });
+  host.send({ type: 'retry_result_save' });
+  guest.send({ type: 'retry_result_save' });
+  await expectError(host, { type: 'move', column: 4 }, 'MATCH_NOT_PLAYING');
+  finishSave();
+  const [savedHost, savedGuest] = await Promise.all([host.next(), guest.next()]);
+  assert.equal(savedHost.room.resultSaveStatus, 'saved');
+  assert.deepEqual(savedHost.room, savedGuest.room);
+  host.send({ type: 'retry_result_save' });
+  await expectError(host, { type: 'move', column: 4 }, 'MATCH_NOT_PLAYING');
+  assert.equal(calls.length, 1);
+});
+
+test('failed saves support safe retries and never disclose database errors', { timeout: 5000 }, async t => {
+  const calls = [];
+  const { connect } = await setup(t, async match => {
+    calls.push(match);
+    if (calls.length === 1) throw new Error('Private database information');
+  });
+  const { host, guest } = await startMatch(connect);
+  let final;
+  for (const [index, column] of [0,6,1,6,2,5,3].entries()) final = await broadcastMove(index % 2 ? guest : host, host, guest, column);
+  const [failedHost, failedGuest] = await Promise.all([host.next(), guest.next()]);
+  assert.equal(failedHost.room.resultSaveStatus, 'failed');
+  assert.deepEqual(failedHost.room, failedGuest.room);
+  assert.ok(!JSON.stringify(failedHost).includes('Private database information'));
+  const outsider = await connect('outsider');
+  await expectError(outsider, { type: 'retry_result_save', matchId: final.matchId }, 'NOT_IN_ROOM');
+  host.send({ type: 'retry_result_save' });
+  const [retryHost, retryGuest] = await Promise.all([host.next(), guest.next()]);
+  assert.equal(retryHost.room.resultSaveStatus, 'saving');
+  assert.equal(retryGuest.room.resultSaveStatus, 'saving');
+  const [savedHost, savedGuest] = await Promise.all([host.next(), guest.next()]);
+  assert.equal(savedHost.room.resultSaveStatus, 'saved');
+  assert.deepEqual(savedHost.room, savedGuest.room);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.deepEqual(savedHost.room.board, final.board);
+});
+
+test('saving captures both original players before either can disconnect', { timeout: 5000 }, async t => {
+  let finishSave, savedMatch;
+  const { connect, wss } = await setup(t, match => {
+    savedMatch = match;
+    return new Promise(resolve => { finishSave = resolve; });
+  });
+  const { host, guest } = await startMatch(connect);
+  for (const [index, column] of [0,6,1,6,2,5,3].entries()) await broadcastMove(index % 2 ? guest : host, host, guest, column);
+  const hostSocket = [...wss.clients].find(socket => socket.player.id === 'host');
+  const closed = once(hostSocket, 'close');
+  host.socket.close();
+  await closed;
+  assert.equal((await guest.next()).room.status, 'disconnected');
+  finishSave();
+  assert.equal((await guest.next()).room.resultSaveStatus, 'saved');
+  assert.deepEqual(savedMatch.players, { red: 'host', yellow: 'guest' });
 });

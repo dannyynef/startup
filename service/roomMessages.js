@@ -6,7 +6,7 @@ const roomErrorCodes = new Set([
   'NOT_IN_ROOM', 'MATCH_NOT_PLAYING', 'NOT_YOUR_TURN', 'INVALID_COLUMN', 'COLUMN_FULL',
 ]);
 
-function attachRoomMessages(wss, rooms) {
+function attachRoomMessages(wss, rooms, { saveResult } = {}) {
   // A room belongs to the connection that created or joined it, not other tabs.
   const members = new Map();
 
@@ -24,6 +24,22 @@ function attachRoomMessages(wss, rooms) {
     }
   }
 
+  function saveCompletedMatch(room) {
+    if (!saveResult || !room.result || ['saving', 'saved'].includes(room.resultSaveStatus)) return;
+    const saving = rooms.setResultSaveStatus(room.code, room.matchId, 'saving');
+    if (!saving) return;
+    notifyRoom(saving);
+    // Capture both participant IDs even if someone leaves while the save awaits I/O.
+    const completedMatch = { matchId: room.matchId, players: room.resultPlayers, result: room.result };
+    Promise.resolve().then(() => saveResult(completedMatch)).then(() => {
+      const saved = rooms.setResultSaveStatus(room.code, room.matchId, 'saved');
+      if (saved) notifyRoom(saved);
+    }).catch(() => {
+      const failed = rooms.setResultSaveStatus(room.code, room.matchId, 'failed');
+      if (failed) notifyRoom(failed);
+    });
+  }
+
   wss.on('connection', (socket) => {
     // Capture identity before the connection layer clears it during cleanup.
     const player = socket.player;
@@ -39,7 +55,7 @@ function attachRoomMessages(wss, rooms) {
         return;
       }
 
-      if (!['create_room', 'join_room', 'move'].includes(message.type)) {
+      if (!['create_room', 'join_room', 'move', 'retry_result_save'].includes(message.type)) {
         send(socket, { type: 'error', code: 'UNKNOWN_MESSAGE_TYPE', message: 'That message type is not supported.' });
         return;
       }
@@ -47,9 +63,14 @@ function attachRoomMessages(wss, rooms) {
       try {
         // Ignore any identity or color in the message; trust only authentication.
         let room;
-        if (message.type === 'move') {
+        if (message.type === 'move' || message.type === 'retry_result_save') {
           if (members.get(player.id) !== socket) {
             send(socket, { type: 'error', code: 'NOT_IN_ROOM', message: 'Create or join a room on this connection before making a move.' });
+            return;
+          }
+          if (message.type === 'retry_result_save') {
+            room = rooms.getRoomForPlayer(player.id);
+            if (room?.result && room.resultSaveStatus === 'failed') saveCompletedMatch(room);
             return;
           }
           // The server chooses the room and color and computes the entire board.
@@ -60,7 +81,8 @@ function attachRoomMessages(wss, rooms) {
             : rooms.joinRoom(message.code, player);
           members.set(player.id, socket);
         }
-        notifyRoom(room);
+        if (room.result && saveResult) saveCompletedMatch(room);
+        else notifyRoom(room);
       } catch (error) {
         const knownError = roomErrorCodes.has(error.code);
         send(socket, {

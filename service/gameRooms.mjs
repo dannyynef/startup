@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { createBoard, placePiece, hasWon, isDraw } from '../shared/gameRules.mjs';
 
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -52,6 +52,9 @@ export class GameRooms {
 
     const room = {
       code,
+      matchId: randomUUID(),
+      resultSaveStatus: 'not_started',
+      resultPlayers: null,
       players: { red: host, yellow: null },
       board: createBoard(),
       currentPlayer: 'red',
@@ -99,11 +102,22 @@ export class GameRooms {
       room.result = 'draw';
     }
     if (room.result) {
+      room.resultPlayers = { red: room.players.red.id, yellow: room.players.yellow.id };
       room.status = 'finished';
       room.currentPlayer = null;
     } else {
       room.currentPlayer = color === 'red' ? 'yellow' : 'red';
     }
+    return structuredClone(room);
+  }
+
+  setResultSaveStatus(code, matchId, status) {
+    if (!['saving', 'saved', 'failed'].includes(status)) {
+      throw roomError('INVALID_SAVE_STATUS', 'Unknown result save status.');
+    }
+    const room = this.#rooms.get(normalizeCode(code));
+    if (!room || room.matchId !== matchId || !room.result) return null;
+    room.resultSaveStatus = status;
     return structuredClone(room);
   }
 

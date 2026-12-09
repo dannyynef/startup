@@ -206,3 +206,29 @@ test('a disconnected match cannot accept more moves', () => {
   assert.throws(() => rooms.makeMove(red.id, 0), failsWith('MATCH_NOT_PLAYING'));
   assert.deepEqual(rooms.getRoom(code), before);
 });
+
+test('completed matches retain participants and save status through disconnects', () => {
+  const { rooms, code } = playingRoom();
+  const final = playSequence(rooms, [0,6,1,6,2,5,3]);
+  assert.deepEqual(final.resultPlayers, { red: red.id, yellow: yellow.id });
+  assert.equal(final.resultSaveStatus, 'not_started');
+  assert.match(final.matchId, /^[0-9a-f-]{36}$/);
+  assert.equal(rooms.setResultSaveStatus(code, 'different-match', 'saved'), null);
+  assert.equal(rooms.setResultSaveStatus(code, final.matchId, 'saving').resultSaveStatus, 'saving');
+  rooms.leaveRoom(red.id);
+  const saved = rooms.setResultSaveStatus(code, final.matchId, 'saved');
+  assert.deepEqual(saved.resultPlayers, final.resultPlayers);
+  assert.equal(saved.resultSaveStatus, 'saved');
+  rooms.leaveRoom(yellow.id);
+  assert.equal(rooms.setResultSaveStatus(code, final.matchId, 'saved'), null);
+});
+
+test('reused room codes get new match IDs so old saves cannot affect new games', () => {
+  const rooms = new GameRooms({ generateCode: () => 'ABC123' });
+  const first = rooms.createRoom(red);
+  rooms.leaveRoom(red.id);
+  const second = rooms.createRoom(red);
+  assert.equal(first.code, second.code);
+  assert.notEqual(first.matchId, second.matchId);
+  assert.equal(rooms.setResultSaveStatus(second.code, first.matchId, 'saved'), null);
+});

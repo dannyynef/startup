@@ -64,8 +64,9 @@ test('sends exactly the server create-room, join-room, and move protocol', () =>
   assert.equal(client.createRoom(), true);
   assert.equal(client.joinRoom('ABC123'), true);
   assert.equal(client.makeMove(4), true);
+  assert.equal(client.retryResultSave(), true);
   assert.deepEqual(socket().sent, [
-    { type: 'create_room' }, { type: 'join_room', code: 'ABC123' }, { type: 'move', column: 4 },
+    { type: 'create_room' }, { type: 'join_room', code: 'ABC123' }, { type: 'move', column: 4 }, { type: 'retry_result_save' },
   ]);
   assert.deepEqual(errors, []);
   client.disconnect();

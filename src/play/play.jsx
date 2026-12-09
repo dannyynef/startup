@@ -24,6 +24,7 @@ export function Play({ user }) {
   const roomConnection = React.useRef(null);
   const [friendMatchStarted, setFriendMatchStarted] = React.useState(false);
   const [movePending, setMovePending] = React.useState(false);
+  const [resultSaveStatus, setResultSaveStatus] = React.useState('not_started');
   const movePendingRef = React.useRef(false);
   const opponent = mode === 'robot' ? 'Robot' : friendOpponent || 'Friend';
   const yourColor = mode === 'robot' ? 'red' : playerColor;
@@ -57,6 +58,7 @@ export function Play({ user }) {
         setBoard(room.board);
         setCurrentPlayer(room.currentPlayer);
         setResult(room.result);
+        setResultSaveStatus(room.resultSaveStatus || 'not_started');
         if (room.status === 'playing' || room.status === 'finished') setFriendMatchStarted(true);
         movePendingRef.current = false;
         setMovePending(false);
@@ -91,6 +93,7 @@ export function Play({ user }) {
     setFriendOpponent('');
     setPlayerColor(null);
     setFriendMatchStarted(false);
+    setResultSaveStatus('not_started');
     movePendingRef.current = false;
     setMovePending(false);
     setRequestPending(false);
@@ -265,6 +268,13 @@ export function Play({ user }) {
                       : mode === 'robot' ? `${opponent} is thinking...`
                       : `${opponent}'s turn (${opponentColorName})`}</p>
                 {mode === 'friend' && roomError && <p className="text-danger mb-0" role="alert">{roomError}</p>}
+                {mode === 'friend' && result && resultSaveStatus === 'saving' && <p role="status">Saving game result...</p>}
+                {mode === 'friend' && result && resultSaveStatus === 'saved' && <p role="status">Game result saved to both player profiles.</p>}
+                {mode === 'friend' && result && resultSaveStatus === 'failed' && <div>
+                  <p className="text-danger mb-1" role="alert">Game result could not be saved. Please retry before leaving the match.</p>
+                  <button type="button" className="btn btn-outline-primary btn-sm"
+                    disabled={connectionState !== 'open'} onClick={() => roomConnection.current?.retryResultSave()}>Retry saving result</button>
+                </div>}
                 {savingResult && <p role="status">Saving game result...</p>}
                 {saveError && <p className="text-danger mb-0" role="alert">{saveError}</p>}
             </div>

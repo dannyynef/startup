@@ -100,5 +100,6 @@ export function createGameSocket({
     createRoom: () => send({ type: 'create_room' }),
     joinRoom: (code) => send({ type: 'join_room', code }),
     makeMove: (column) => send({ type: 'move', column }),
+    retryResultSave: () => send({ type: 'retry_result_save' }),
   };
 }
