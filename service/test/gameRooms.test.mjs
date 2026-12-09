@@ -127,15 +127,15 @@ function playingRoom() {
 
 function playSequence(rooms, columns) {
   return columns.reduce((state, column, index) =>
-    rooms.makeMove(index % 2 === 0 ? red.id : yellow.id, column), null);
+    makeMove(rooms, index % 2 === 0 ? red.id : yellow.id, column), null);
 }
 
 test('moves stack, alternate turns, and cannot be altered through returned snapshots', () => {
   const { rooms, code } = playingRoom();
-  const first = rooms.makeMove(red.id, 2);
+  const first = makeMove(rooms, red.id, 2);
   assert.equal(first.board[5][2], 'red');
   assert.equal(first.currentPlayer, 'yellow');
-  const second = rooms.makeMove(yellow.id, 2);
+  const second = makeMove(rooms, yellow.id, 2);
   assert.equal(second.board[4][2], 'yellow');
   assert.equal(second.board[5][2], 'red');
   assert.equal(second.currentPlayer, 'red');
@@ -147,12 +147,12 @@ test('moves stack, alternate turns, and cannot be altered through returned snaps
 test('outsiders, waiting players, and wrong-turn moves cannot change game state', () => {
   const rooms = new GameRooms();
   const room = rooms.createRoom(red);
-  assert.throws(() => rooms.makeMove(third.id, 0), failsWith('NOT_IN_ROOM'));
-  assert.throws(() => rooms.makeMove(red.id, 0), failsWith('MATCH_NOT_PLAYING'));
+  assert.throws(() => makeMove(rooms, third.id, 0), failsWith('NOT_IN_ROOM'));
+  assert.throws(() => makeMove(rooms, red.id, 0), failsWith('MATCH_NOT_PLAYING'));
   assert.equal(rooms.getRoom(room.code).status, 'waiting');
   rooms.joinRoom(room.code, yellow);
   const before = rooms.getRoom(room.code);
-  assert.throws(() => rooms.makeMove(yellow.id, 0), failsWith('NOT_YOUR_TURN'));
+  assert.throws(() => makeMove(rooms, yellow.id, 0), failsWith('NOT_YOUR_TURN'));
   assert.deepEqual(rooms.getRoom(room.code), before);
 });
 
@@ -160,14 +160,14 @@ test('invalid columns and full columns do not consume a turn', () => {
   const { rooms, code } = playingRoom();
   const before = rooms.getRoom(code);
   for (const column of [-1, 7, 1.5, '0', null, undefined, NaN]) {
-    assert.throws(() => rooms.makeMove(red.id, column), failsWith('INVALID_COLUMN'));
+    assert.throws(() => makeMove(rooms, red.id, column), failsWith('INVALID_COLUMN'));
     assert.deepEqual(rooms.getRoom(code), before);
   }
   playSequence(rooms, [0, 0, 0, 0, 0, 0]);
   const fullColumn = rooms.getRoom(code);
-  assert.throws(() => rooms.makeMove(red.id, 0), failsWith('COLUMN_FULL'));
+  assert.throws(() => makeMove(rooms, red.id, 0), failsWith('COLUMN_FULL'));
   assert.deepEqual(rooms.getRoom(code), fullColumn);
-  assert.equal(rooms.makeMove(red.id, 1).board[5][1], 'red');
+  assert.equal(makeMove(rooms, red.id, 1).board[5][1], 'red');
 });
 
 for (const [name, columns, winner] of [
@@ -183,7 +183,7 @@ for (const [name, columns, winner] of [
     assert.equal(final.status, 'finished');
     assert.equal(final.currentPlayer, null);
     for (const player of [red, yellow]) {
-      assert.throws(() => rooms.makeMove(player.id, 4), failsWith('MATCH_NOT_PLAYING'));
+      assert.throws(() => makeMove(rooms, player.id, 4), failsWith('MATCH_NOT_PLAYING'));
     }
     assert.deepEqual(rooms.getRoom(code), final);
   });
@@ -203,7 +203,7 @@ test('a disconnected match cannot accept more moves', () => {
   const { rooms, code } = playingRoom();
   rooms.leaveRoom(yellow.id);
   const before = rooms.getRoom(code);
-  assert.throws(() => rooms.makeMove(red.id, 0), failsWith('MATCH_NOT_PLAYING'));
+  assert.throws(() => makeMove(rooms, red.id, 0), failsWith('MATCH_NOT_PLAYING'));
   assert.deepEqual(rooms.getRoom(code), before);
 });
 
@@ -231,4 +231,106 @@ test('reused room codes get new match IDs so old saves cannot affect new games',
   assert.equal(first.code, second.code);
   assert.notEqual(first.matchId, second.matchId);
   assert.equal(rooms.setResultSaveStatus(second.code, first.matchId, 'saved'), null);
+});
+
+function makeMove(rooms, playerId, column) {
+  return rooms.makeMove(playerId, column, rooms.getRoomForPlayer(playerId)?.matchId);
+}
+
+function savedGame() {
+  const { rooms, code } = playingRoom();
+  const final = playSequence(rooms, [0,6,1,6,2,5,3]);
+  rooms.setResultSaveStatus(code, final.matchId, 'saved');
+  return { rooms, code, matchId: final.matchId };
+}
+
+test('rematch starts only after the opponent accepts and uses fresh match identity', () => {
+  const { rooms, code, matchId } = savedGame();
+  const before = rooms.getRoom(code);
+  const requested = rooms.requestRematch(red.id, matchId);
+  assert.deepEqual(requested.rematch, { requestedBy: 'red', status: 'pending' });
+  assert.equal(requested.matchId, matchId);
+  assert.deepEqual(requested.board, before.board);
+  assert.throws(() => rooms.respondRematch(red.id, matchId, true), failsWith('REMATCH_SELF_RESPONSE'));
+  const next = rooms.respondRematch(yellow.id, matchId, true);
+  assert.equal(next.code, code);
+  assert.notEqual(next.matchId, matchId);
+  assert.deepEqual(next.players, before.players);
+  assert.ok(next.board.every(row => row.every(piece => piece === null)));
+  assert.equal(next.currentPlayer, 'red');
+  assert.equal(next.result, null);
+  assert.equal(next.resultPlayers, null);
+  assert.equal(next.resultSaveStatus, 'not_started');
+  assert.equal(next.status, 'playing');
+  assert.equal(next.rematch, null);
+  assert.throws(() => rooms.makeMove(red.id, 0, matchId), failsWith('STALE_MATCH'));
+  assert.throws(() => rooms.respondRematch(yellow.id, matchId, true), failsWith('STALE_MATCH'));
+  assert.equal(rooms.setResultSaveStatus(code, matchId, 'saved'), null);
+  assert.deepEqual(rooms.getRoom(code), next);
+  assert.equal(rooms.makeMove(red.id, 0, next.matchId).board[5][0], 'red');
+});
+
+test('declining keeps the finished board and either player can request again', () => {
+  const { rooms, code, matchId } = savedGame();
+  const before = rooms.getRoom(code);
+  rooms.requestRematch(red.id, matchId);
+  const declined = rooms.respondRematch(yellow.id, matchId, false);
+  assert.equal(declined.rematch.status, 'declined');
+  assert.deepEqual(declined.board, before.board);
+  assert.equal(declined.matchId, matchId);
+  assert.equal(rooms.requestRematch(yellow.id, matchId).rematch.requestedBy, 'yellow');
+  assert.equal(rooms.respondRematch(red.id, matchId, true).status, 'playing');
+});
+
+test('rematches reject outsiders, missing requests, duplicate requests, and invalid responses', () => {
+  const { rooms, matchId } = savedGame();
+  assert.throws(() => rooms.requestRematch(third.id, matchId), failsWith('NOT_IN_ROOM'));
+  assert.throws(() => rooms.respondRematch(yellow.id, matchId, true), failsWith('NO_REMATCH_REQUEST'));
+  rooms.requestRematch(red.id, matchId);
+  for (const player of [red, yellow]) assert.throws(() => rooms.requestRematch(player.id, matchId), failsWith('REMATCH_PENDING'));
+  for (const accept of [undefined, null, 'true', 1]) assert.throws(() => rooms.respondRematch(yellow.id, matchId, accept), failsWith('INVALID_REMATCH_RESPONSE'));
+});
+
+test('a rematch cannot bypass unfinished games or unsaved statistics', () => {
+  const { rooms, code } = playingRoom();
+  const id = rooms.getRoom(code).matchId;
+  assert.throws(() => rooms.requestRematch(red.id, id), failsWith('REMATCH_UNAVAILABLE'));
+  playSequence(rooms, [0,6,1,6,2,5,3]);
+  for (const status of ['saving', 'failed']) {
+    rooms.setResultSaveStatus(code, id, status);
+    assert.throws(() => rooms.requestRematch(red.id, id), failsWith('RESULT_NOT_SAVED'));
+  }
+});
+
+for (const leaving of [red, yellow]) {
+  test(`disconnect by ${leaving.id} cancels a pending rematch and cleans membership`, () => {
+    const { rooms, code, matchId } = savedGame();
+    rooms.requestRematch(red.id, matchId);
+    const remaining = leaving.id === red.id ? yellow : red;
+    const disconnected = rooms.leaveRoom(leaving.id);
+    assert.equal(disconnected.rematch, null);
+    assert.equal(disconnected.currentPlayer, null);
+    assert.equal(disconnected.status, 'disconnected');
+    assert.throws(() => rooms.respondRematch(remaining.id, matchId, true), failsWith('REMATCH_UNAVAILABLE'));
+    assert.throws(() => rooms.requestRematch(remaining.id, matchId), failsWith('REMATCH_UNAVAILABLE'));
+    rooms.leaveRoom(remaining.id);
+    assert.equal(rooms.getRoom(code), null);
+    assert.ok(rooms.createRoom(remaining));
+  });
+}
+
+test('multiple accepted rematches receive distinct IDs and reset all result state', () => {
+  const { rooms, code, matchId } = savedGame();
+  const seen = new Set([matchId]);
+  for (let i = 0; i < 3; i++) {
+    const previous = rooms.getRoom(code).matchId;
+    rooms.requestRematch(red.id, previous);
+    const next = rooms.respondRematch(yellow.id, previous, true);
+    assert.equal(seen.has(next.matchId), false);
+    seen.add(next.matchId);
+    const final = playSequence(rooms, [0,6,1,6,2,5,3]);
+    assert.equal(final.resultSaveStatus, 'not_started');
+    rooms.setResultSaveStatus(code, next.matchId, 'saved');
+  }
+  assert.equal(seen.size, 4);
 });

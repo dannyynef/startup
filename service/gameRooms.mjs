@@ -55,6 +55,7 @@ export class GameRooms {
       matchId: randomUUID(),
       resultSaveStatus: 'not_started',
       resultPlayers: null,
+      rematch: null,
       players: { red: host, yellow: null },
       board: createBoard(),
       currentPlayer: 'red',
@@ -82,10 +83,11 @@ export class GameRooms {
     return structuredClone(room);
   }
 
-  makeMove(playerId, column) {
+  makeMove(playerId, column, matchId) {
     const code = this.#playerRooms.get(playerId);
     if (!code) throw roomError('NOT_IN_ROOM', 'Create or join a room before making a move.');
     const room = this.#rooms.get(code);
+    if (room.matchId !== matchId) throw roomError('STALE_MATCH', 'This move belongs to an earlier match.');
     if (room.status !== 'playing') throw roomError('MATCH_NOT_PLAYING', 'This match is not accepting moves.');
     const color = room.players.red?.id === playerId ? 'red' : 'yellow';
     if (color !== room.currentPlayer) throw roomError('NOT_YOUR_TURN', 'Wait for your turn.');
@@ -109,6 +111,55 @@ export class GameRooms {
       room.currentPlayer = color === 'red' ? 'yellow' : 'red';
     }
     return structuredClone(room);
+  }
+
+  requestRematch(playerId, matchId) {
+    const room = this.#rematchRoom(playerId, matchId);
+    if (room.rematch?.status === 'pending') {
+      throw roomError('REMATCH_PENDING', 'A rematch request is already waiting for a response.');
+    }
+    room.rematch = {
+      requestedBy: room.players.red.id === playerId ? 'red' : 'yellow',
+      status: 'pending',
+    };
+    return structuredClone(room);
+  }
+
+  respondRematch(playerId, matchId, accept) {
+    const room = this.#rematchRoom(playerId, matchId);
+    if (typeof accept !== 'boolean') throw roomError('INVALID_REMATCH_RESPONSE', 'Accept or decline the rematch.');
+    if (room.rematch?.status !== 'pending') throw roomError('NO_REMATCH_REQUEST', 'There is no pending rematch request.');
+    const color = room.players.red.id === playerId ? 'red' : 'yellow';
+    if (room.rematch.requestedBy === color) {
+      throw roomError('REMATCH_SELF_RESPONSE', 'Your opponent must respond to your rematch request.');
+    }
+    if (!accept) {
+      room.rematch.status = 'declined';
+      return structuredClone(room);
+    }
+    room.matchId = randomUUID();
+    room.board = createBoard();
+    room.currentPlayer = 'red';
+    room.status = 'playing';
+    room.result = null;
+    room.resultPlayers = null;
+    room.resultSaveStatus = 'not_started';
+    room.rematch = null;
+    return structuredClone(room);
+  }
+
+  #rematchRoom(playerId, matchId) {
+    const code = this.#playerRooms.get(playerId);
+    if (!code) throw roomError('NOT_IN_ROOM', 'Create or join a room before requesting a rematch.');
+    const room = this.#rooms.get(code);
+    if (room.matchId !== matchId) throw roomError('STALE_MATCH', 'This request belongs to an earlier match.');
+    if (room.status !== 'finished' || !room.players.red || !room.players.yellow) {
+      throw roomError('REMATCH_UNAVAILABLE', 'A rematch requires a finished game and both players still connected.');
+    }
+    if (room.resultSaveStatus !== 'saved') {
+      throw roomError('RESULT_NOT_SAVED', 'Save this game result before starting a rematch.');
+    }
+    return room;
   }
 
   setResultSaveStatus(code, matchId, status) {
@@ -144,6 +195,8 @@ export class GameRooms {
       return null;
     }
     room.status = 'disconnected';
+    room.currentPlayer = null;
+    room.rematch = null;
     return structuredClone(room);
   }
 

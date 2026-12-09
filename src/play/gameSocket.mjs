@@ -99,7 +99,9 @@ export function createGameSocket({
     get state() { return state; },
     createRoom: () => send({ type: 'create_room' }),
     joinRoom: (code) => send({ type: 'join_room', code }),
-    makeMove: (column) => send({ type: 'move', column }),
+    makeMove: (column, matchId) => send({ type: 'move', column, matchId }),
+    requestRematch: (matchId) => send({ type: 'request_rematch', matchId }),
+    respondRematch: (matchId, accept) => send({ type: 'respond_rematch', matchId, accept }),
     retryResultSave: () => send({ type: 'retry_result_save' }),
   };
 }

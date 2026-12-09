@@ -82,7 +82,7 @@ test('frontend connection exchanges room and move messages through the Vite WebS
   assert.equal(yellowState.color, 'yellow');
   assert.deepEqual(redState.room, yellowState.room);
   assert.equal(redState.room.status, 'playing');
-  assert.equal(red.client.makeMove(3), true);
+  assert.equal(red.client.makeMove(3, redState.room.matchId), true);
   const [redMove, yellowMove] = await Promise.all([red.next(), yellow.next()]);
   assert.deepEqual(redMove.room, yellowMove.room);
   assert.equal(yellowMove.room.board[5][3], 'red');

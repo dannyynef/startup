@@ -26,6 +26,10 @@ export function Play({ user }) {
   const [movePending, setMovePending] = React.useState(false);
   const [resultSaveStatus, setResultSaveStatus] = React.useState('not_started');
   const movePendingRef = React.useRef(false);
+  const [matchId, setMatchId] = React.useState(null);
+  const [rematch, setRematch] = React.useState(null);
+  const [rematchPending, setRematchPending] = React.useState(false);
+  const rematchPendingRef = React.useRef(false);
   const opponent = mode === 'robot' ? 'Robot' : friendOpponent || 'Friend';
   const yourColor = mode === 'robot' ? 'red' : playerColor;
   const yourColorName = yourColor === 'red' ? 'Red' : 'Yellow';
@@ -44,6 +48,9 @@ export function Play({ user }) {
         setConnectionState(state);
         if (state === 'closed') {
           setRequestPending(false);
+          setRematch(null);
+          rematchPendingRef.current = false;
+          setRematchPending(false);
           movePendingRef.current = false;
           setMovePending(false);
           setRoomState(previous => previous === 'idle' ? 'idle' : 'disconnected');
@@ -58,6 +65,10 @@ export function Play({ user }) {
         setBoard(room.board);
         setCurrentPlayer(room.currentPlayer);
         setResult(room.result);
+        setMatchId(room.matchId);
+        setRematch(room.rematch);
+        rematchPendingRef.current = false;
+        setRematchPending(false);
         setResultSaveStatus(room.resultSaveStatus || 'not_started');
         if (room.status === 'playing' || room.status === 'finished') setFriendMatchStarted(true);
         movePendingRef.current = false;
@@ -68,6 +79,8 @@ export function Play({ user }) {
       onError: (error) => {
         if (!active) return;
         setRoomError(error.message);
+        rematchPendingRef.current = false;
+        setRematchPending(false);
         setRequestPending(false);
         movePendingRef.current = false;
         setMovePending(false);
@@ -92,6 +105,10 @@ export function Play({ user }) {
     setRoomError('');
     setFriendOpponent('');
     setPlayerColor(null);
+    setMatchId(null);
+    setRematch(null);
+    rematchPendingRef.current = false;
+    setRematchPending(false);
     setFriendMatchStarted(false);
     setResultSaveStatus('not_started');
     movePendingRef.current = false;
@@ -112,6 +129,19 @@ export function Play({ user }) {
     setRequestPending(true);
     const sent = type === 'create' ? connection.createRoom() : connection.joinRoom(code);
     if (!sent) setRequestPending(false);
+  }
+
+  function handleRematch(action, accept) {
+    const connection = roomConnection.current;
+    if (rematchPendingRef.current || connection?.state !== 'open') return;
+    setRoomError('');
+    rematchPendingRef.current = true;
+    setRematchPending(true);
+    const sent = action === 'request' ? connection.requestRematch(matchId) : connection.respondRematch(matchId, accept);
+    if (!sent) {
+      rematchPendingRef.current = false;
+      setRematchPending(false);
+    }
   }
 
   function joinRoom(event) {
@@ -153,7 +183,7 @@ export function Play({ user }) {
       setRoomError('');
       movePendingRef.current = true;
       setMovePending(true);
-      if (!connection.makeMove(column)) {
+      if (!connection.makeMove(column, matchId)) {
         movePendingRef.current = false;
         setMovePending(false);
       }
@@ -171,7 +201,7 @@ export function Play({ user }) {
     } else {
       setCurrentPlayer(currentPlayer === 'red' ? 'yellow' : 'red');
     }
-  }, [board, currentPlayer, result, canPlay, mode, playerColor]);
+  }, [board, currentPlayer, result, canPlay, mode, playerColor, matchId]);
 
   React.useEffect(() => {
     if (mode !== 'robot' || !canPlay || currentPlayer !== 'yellow' || result !== null) return;
@@ -274,6 +304,29 @@ export function Play({ user }) {
                   <p className="text-danger mb-1" role="alert">Game result could not be saved. Please retry before leaving the match.</p>
                   <button type="button" className="btn btn-outline-primary btn-sm"
                     disabled={connectionState !== 'open'} onClick={() => roomConnection.current?.retryResultSave()}>Retry saving result</button>
+                </div>}
+                {mode === 'friend' && result && roomState === 'disconnected' && <p role="status">
+                  {connectionState === 'open' ? 'Your opponent left the match.' : 'Disconnected from multiplayer.'}
+                </p>}
+                {mode === 'friend' && result && roomState === 'finished' && connectionState === 'open' && <div className="mt-2">
+                  {rematch?.status === 'pending' ? rematch.requestedBy === playerColor ? (
+                    <p role="status">Waiting for {opponent} to accept your rematch.</p>
+                  ) : (
+                    <>
+                      <p role="status">{opponent} requested a rematch.</p>
+                      <button type="button" className="btn btn-primary btn-sm me-2" disabled={rematchPending}
+                        onClick={() => handleRematch('respond', true)}>Accept Rematch</button>
+                      <button type="button" className="btn btn-outline-secondary btn-sm" disabled={rematchPending}
+                        onClick={() => handleRematch('respond', false)}>Decline Rematch</button>
+                    </>
+                  ) : (
+                    <>
+                      {rematch?.status === 'declined' && <p role="status">Rematch declined.</p>}
+                      <button type="button" className="btn btn-primary btn-sm"
+                        disabled={resultSaveStatus !== 'saved' || rematchPending}
+                        onClick={() => handleRematch('request')}>Request Rematch</button>
+                    </>
+                  )}
                 </div>}
                 {savingResult && <p role="status">Saving game result...</p>}
                 {saveError && <p className="text-danger mb-0" role="alert">{saveError}</p>}

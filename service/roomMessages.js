@@ -4,6 +4,8 @@ const roomErrorCodes = new Set([
   'INVALID_ROOM_CODE', 'INVALID_PLAYER', 'ROOM_CODE_UNAVAILABLE',
   'ROOM_NOT_FOUND', 'ROOM_FULL', 'ROOM_CLOSED', 'PLAYER_ALREADY_IN_ROOM',
   'NOT_IN_ROOM', 'MATCH_NOT_PLAYING', 'NOT_YOUR_TURN', 'INVALID_COLUMN', 'COLUMN_FULL',
+  'STALE_MATCH', 'REMATCH_PENDING', 'REMATCH_UNAVAILABLE', 'RESULT_NOT_SAVED',
+  'INVALID_REMATCH_RESPONSE', 'NO_REMATCH_REQUEST', 'REMATCH_SELF_RESPONSE',
 ]);
 
 function attachRoomMessages(wss, rooms, { saveResult } = {}) {
@@ -55,7 +57,7 @@ function attachRoomMessages(wss, rooms, { saveResult } = {}) {
         return;
       }
 
-      if (!['create_room', 'join_room', 'move', 'retry_result_save'].includes(message.type)) {
+      if (!['create_room', 'join_room', 'move', 'retry_result_save', 'request_rematch', 'respond_rematch'].includes(message.type)) {
         send(socket, { type: 'error', code: 'UNKNOWN_MESSAGE_TYPE', message: 'That message type is not supported.' });
         return;
       }
@@ -63,7 +65,7 @@ function attachRoomMessages(wss, rooms, { saveResult } = {}) {
       try {
         // Ignore any identity or color in the message; trust only authentication.
         let room;
-        if (message.type === 'move' || message.type === 'retry_result_save') {
+        if (['move', 'retry_result_save', 'request_rematch', 'respond_rematch'].includes(message.type)) {
           if (members.get(player.id) !== socket) {
             send(socket, { type: 'error', code: 'NOT_IN_ROOM', message: 'Create or join a room on this connection before making a move.' });
             return;
@@ -74,7 +76,14 @@ function attachRoomMessages(wss, rooms, { saveResult } = {}) {
             return;
           }
           // The server chooses the room and color and computes the entire board.
-          room = rooms.makeMove(player.id, message.column);
+          if (message.type === 'request_rematch' || message.type === 'respond_rematch') {
+            room = message.type === 'request_rematch'
+              ? rooms.requestRematch(player.id, message.matchId)
+              : rooms.respondRematch(player.id, message.matchId, message.accept);
+            notifyRoom(room);
+            return;
+          }
+          room = rooms.makeMove(player.id, message.column, message.matchId);
         } else {
           room = message.type === 'create_room'
             ? rooms.createRoom(player)

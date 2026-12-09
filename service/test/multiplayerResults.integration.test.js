@@ -85,7 +85,7 @@ test('multiplayer results persist atomically, deduplicate retries, and survive r
   await Promise.all([red.next(), yellow.next()]);
   let final;
   for (const [index, column] of [0,6,1,6,2,5,3].entries()) {
-    (index % 2 ? yellow : red).send({ type: 'move', column });
+    (index % 2 ? yellow : red).send({ type: 'move', column, matchId: waiting.room.matchId });
     const [a, b] = await Promise.all([red.next(), yellow.next()]);
     assert.equal(a.type, 'room_state');
     assert.deepEqual(a.room, b.room);
@@ -95,15 +95,15 @@ test('multiplayer results persist atomically, deduplicate retries, and survive r
   const [savedRed, savedYellow] = await Promise.all([red.next(), yellow.next()]);
   assert.equal(savedRed.room.resultSaveStatus, 'saved');
   assert.deepEqual(savedRed.room, savedYellow.room);
-  const winStats = { wins: 1, losses: 0, draws: 0, currentWinStreak: 1 };
-  const lossStats = { wins: 0, losses: 1, draws: 0, currentWinStreak: 0 };
-  assert.deepEqual(await stats(0), winStats);
-  assert.deepEqual(await stats(1), lossStats);
+  let redStats = { wins: 1, losses: 0, draws: 0, currentWinStreak: 1 };
+  let yellowStats = { wins: 0, losses: 1, draws: 0, currentWinStreak: 0 };
+  assert.deepEqual(await stats(0), redStats);
+  assert.deepEqual(await stats(1), yellowStats);
   const completed = { matchId: final.matchId, players: final.resultPlayers, result: final.result };
   await Promise.all(Array.from({ length: 5 }, () => DB.recordMultiplayerResult(completed)));
   assert.equal(await matches.countDocuments({ _id: final.matchId }), 1);
-  assert.deepEqual(await stats(0), winStats);
-  assert.deepEqual(await stats(1), lossStats);
+  assert.deepEqual(await stats(0), redStats);
+  assert.deepEqual(await stats(1), yellowStats);
   await assert.rejects(DB.recordMultiplayerResult({ ...completed, result: 'yellow' }));
 
   const missingMatchId = randomUUID();
@@ -112,24 +112,49 @@ test('multiplayer results persist atomically, deduplicate retries, and survive r
     matchId: missingMatchId, players: { red: ids[0].toString(), yellow: new ObjectId().toString() }, result: 'red',
   }));
   assert.equal(await matches.countDocuments({ _id: missingMatchId }), 0);
-  assert.deepEqual(await stats(0), winStats, 'Missing opponent rolls back the winner update too');
+  assert.deepEqual(await stats(0), redStats, 'Missing opponent rolls back the winner update too');
+
+  red.send({ type: 'request_rematch', matchId: final.matchId });
+  const [requestedRed, requestedYellow] = await Promise.all([red.next(), yellow.next()]);
+  assert.equal(requestedRed.room.rematch.status, 'pending');
+  assert.deepEqual(requestedRed.room, requestedYellow.room);
+  yellow.send({ type: 'respond_rematch', matchId: final.matchId, accept: true });
+  const [rematchRed, rematchYellow] = await Promise.all([red.next(), yellow.next()]);
+  assert.deepEqual(rematchRed.room, rematchYellow.room);
+  const rematchId = rematchRed.room.matchId;
+  matchIds.push(rematchId);
+  assert.notEqual(rematchId, final.matchId);
+  for (const [index, column] of [6,0,6,1,5,2,5,3].entries()) {
+    (index % 2 ? yellow : red).send({ type: 'move', column, matchId: rematchId });
+    const [a, b] = await Promise.all([red.next(), yellow.next()]);
+    assert.deepEqual(a.room, b.room);
+  }
+  const [rematchSavedRed, rematchSavedYellow] = await Promise.all([red.next(), yellow.next()]);
+  assert.equal(rematchSavedRed.room.resultSaveStatus, 'saved');
+  assert.equal(rematchSavedRed.room.result, 'yellow');
+  assert.deepEqual(rematchSavedRed.room, rematchSavedYellow.room);
+  redStats = { wins: 1, losses: 1, draws: 0, currentWinStreak: 0 };
+  yellowStats = { wins: 1, losses: 1, draws: 0, currentWinStreak: 1 };
+  assert.deepEqual(await stats(0), redStats);
+  assert.deepEqual(await stats(1), yellowStats);
+  assert.equal(await matches.countDocuments({ _id: { $in: [final.matchId, rematchId] } }), 2);
 
   for (const socket of sockets) socket.terminate();
   await stopBackend();
   await startBackend();
   await DB.recordMultiplayerResult(completed);
-  assert.deepEqual(await stats(0), winStats);
-  assert.deepEqual(await stats(1), lossStats);
+  assert.deepEqual(await stats(0), redStats);
+  assert.deepEqual(await stats(1), yellowStats);
 
   const drawId = randomUUID();
   matchIds.push(drawId);
   await DB.recordMultiplayerResult({ matchId: drawId, players: completed.players, result: 'draw' });
-  assert.deepEqual(await stats(0), { ...winStats, draws: 1, currentWinStreak: 0 });
-  assert.deepEqual(await stats(1), { ...lossStats, draws: 1 });
+  assert.deepEqual(await stats(0), { ...redStats, draws: 1, currentWinStreak: 0 });
+  assert.deepEqual(await stats(1), { ...yellowStats, draws: 1, currentWinStreak: 0 });
   const yellowWinId = randomUUID();
   matchIds.push(yellowWinId);
   const yellowWin = { matchId: yellowWinId, players: completed.players, result: 'yellow' };
   await Promise.all([DB.recordMultiplayerResult(yellowWin), DB.recordMultiplayerResult(yellowWin)]);
-  assert.deepEqual(await stats(0), { wins: 1, losses: 1, draws: 1, currentWinStreak: 0 });
-  assert.deepEqual(await stats(1), { wins: 1, losses: 1, draws: 1, currentWinStreak: 1 });
+  assert.deepEqual(await stats(0), { wins: 1, losses: 2, draws: 1, currentWinStreak: 0 });
+  assert.deepEqual(await stats(1), { wins: 2, losses: 1, draws: 1, currentWinStreak: 1 });
 });

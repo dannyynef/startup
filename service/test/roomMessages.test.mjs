@@ -33,15 +33,17 @@ async function setup(t, saveResult) {
     socket.on('error', () => {});
     const messages = [];
     const waiters = [];
+    let matchId;
     socket.on('message', data => {
       const message = JSON.parse(data.toString());
+      if (message.type === 'room_state') matchId = message.room.matchId;
       if (waiters.length) waiters.shift()(message);
       else messages.push(message);
     });
     await once(socket, 'open');
     return {
       socket,
-      send: message => socket.send(JSON.stringify(message)),
+      send: message => socket.send(JSON.stringify({ ...(message.type === 'move' ? { matchId } : {}), ...message })),
       next: () => messages.length ? Promise.resolve(messages.shift()) : new Promise(resolve => waiters.push(resolve)),
     };
   }
@@ -350,4 +352,87 @@ test('saving captures both original players before either can disconnect', { tim
   finishSave();
   assert.equal((await guest.next()).room.resultSaveStatus, 'saved');
   assert.deepEqual(savedMatch.players, { red: 'host', yellow: 'guest' });
+});
+
+async function finishSavedMatch(connect) {
+  const match = await startMatch(connect);
+  let final;
+  for (const [index, column] of [0,6,1,6,2,5,3].entries()) final = await broadcastMove(index % 2 ? match.guest : match.host, match.host, match.guest, column);
+  const [savedHost, savedGuest] = await Promise.all([match.host.next(), match.guest.next()]);
+  assert.equal(savedHost.room.resultSaveStatus, 'saved');
+  assert.deepEqual(savedHost.room, savedGuest.room);
+  return { ...match, final };
+}
+
+test('accepted rematch synchronizes reset boards and rejects stale moves and responses', { timeout: 5000 }, async t => {
+  const saved = [];
+  const { connect } = await setup(t, async match => { saved.push(match); });
+  const { host, guest, final } = await finishSavedMatch(connect);
+  host.send({ type: 'request_rematch', matchId: final.matchId });
+  const [requestedHost, requestedGuest] = await Promise.all([host.next(), guest.next()]);
+  assert.deepEqual(requestedHost.room, requestedGuest.room);
+  assert.equal(requestedHost.room.rematch.requestedBy, 'red');
+  assert.equal(requestedHost.room.matchId, final.matchId);
+  await expectError(host, { type: 'respond_rematch', matchId: final.matchId, accept: true }, 'REMATCH_SELF_RESPONSE');
+  guest.send({ type: 'respond_rematch', matchId: final.matchId, accept: true });
+  const [nextHost, nextGuest] = await Promise.all([host.next(), guest.next()]);
+  assert.deepEqual(nextHost.room, nextGuest.room);
+  assert.equal(nextHost.room.status, 'playing');
+  assert.notEqual(nextHost.room.matchId, final.matchId);
+  assert.equal(nextHost.room.result, null);
+  assert.ok(nextHost.room.board.every(row => row.every(piece => piece === null)));
+  await expectError(host, { type: 'move', column: 0, matchId: final.matchId }, 'STALE_MATCH');
+  await expectError(host, { type: 'move', column: 0, matchId: undefined }, 'STALE_MATCH');
+  await expectError(guest, { type: 'respond_rematch', matchId: final.matchId, accept: true }, 'STALE_MATCH');
+  await broadcastMove(host, host, guest, 0);
+  // Finish a second game in the same room and prove it saves under a new ID.
+  for (const [index, column] of [6,1,6,2,5,3].entries()) await broadcastMove(index % 2 ? host : guest, host, guest, column);
+  const [savedHost, savedGuest] = await Promise.all([host.next(), guest.next()]);
+  assert.equal(savedHost.room.resultSaveStatus, 'saved');
+  assert.deepEqual(savedHost.room, savedGuest.room);
+  assert.equal(saved.length, 2);
+  assert.notEqual(saved[0].matchId, saved[1].matchId);
+});
+
+test('decline and a new request preserve the game until both players agree', { timeout: 5000 }, async t => {
+  const { connect } = await setup(t, async () => {});
+  const { host, guest, final } = await finishSavedMatch(connect);
+  host.send({ type: 'request_rematch', matchId: final.matchId });
+  await Promise.all([host.next(), guest.next()]);
+  await expectError(guest, { type: 'request_rematch', matchId: final.matchId }, 'REMATCH_PENDING');
+  guest.send({ type: 'respond_rematch', matchId: final.matchId, accept: false });
+  const [declinedHost, declinedGuest] = await Promise.all([host.next(), guest.next()]);
+  assert.deepEqual(declinedHost.room, declinedGuest.room);
+  assert.equal(declinedHost.room.rematch.status, 'declined');
+  assert.deepEqual(declinedHost.room.board, final.board);
+  guest.send({ type: 'request_rematch', matchId: final.matchId });
+  const [requestedHost, requestedGuest] = await Promise.all([host.next(), guest.next()]);
+  assert.equal(requestedHost.room.rematch.requestedBy, 'yellow');
+  assert.deepEqual(requestedHost.room, requestedGuest.room);
+  host.send({ type: 'respond_rematch', matchId: final.matchId, accept: true });
+  const [nextHost, nextGuest] = await Promise.all([host.next(), guest.next()]);
+  assert.equal(nextHost.room.status, 'playing');
+  assert.deepEqual(nextHost.room, nextGuest.room);
+});
+
+test('disconnect cancels a pending request and another tab cannot accept it', { timeout: 5000 }, async t => {
+  const { connect, rooms, wss } = await setup(t, async () => {});
+  const { host, guest, code, final } = await finishSavedMatch(connect);
+  host.send({ type: 'request_rematch', matchId: final.matchId });
+  await Promise.all([host.next(), guest.next()]);
+  const duplicate = await connect('guest');
+  await expectError(duplicate, { type: 'respond_rematch', matchId: final.matchId, accept: true }, 'NOT_IN_ROOM');
+  const hostSocket = [...wss.clients].find(socket => socket.player.id === 'host');
+  const closed = once(hostSocket, 'close');
+  host.socket.close();
+  await closed;
+  const disconnected = await guest.next();
+  assert.equal(disconnected.room.rematch, null);
+  assert.equal(disconnected.room.status, 'disconnected');
+  await expectError(guest, { type: 'respond_rematch', matchId: final.matchId, accept: true }, 'REMATCH_UNAVAILABLE');
+  const guestSocket = [...wss.clients].find(socket => socket.player.id === 'guest');
+  const guestClosed = once(guestSocket, 'close');
+  guest.socket.close();
+  await guestClosed;
+  assert.equal(rooms.getRoom(code), null);
 });
